@@ -1,0 +1,920 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { Types } from 'mongoose';
+import request from 'supertest';
+
+import { ROLES } from '#config/constants.js';
+import { SchoolClass } from '#modules/classes/class.model.js';
+import { recoverAttempts } from '#jobs/attempt-recovery.js';
+import { cleanOrphanedQuestionImages } from '#jobs/local-media-cleanup.js';
+import { gradingProcessor } from '#jobs/processors/grading.processor.js';
+import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
+import { writeLiveAnswers } from '#modules/attempts/attempt-redis.js';
+import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
+import { PaperQuestionSnapshot } from '#modules/exams/paper-question-snapshot.model.js';
+import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
+import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
+import { PlatformAdmin } from '#modules/organisations/models.js';
+import {
+  PLATFORM_LEARNER_SCOPE,
+  withPlatformScope,
+} from '#modules/organisations/platform-scope.js';
+import { PlatformQuestion, Question } from '#modules/questions/question.model.js';
+import { hashPassword } from '#utils/password.js';
+
+import { createSubject, createUser, PASSWORDS } from './helpers/factories.js';
+import { after, before, beforeEach, describe, it } from './helpers/tenant.js';
+import {
+  app,
+  prefix,
+  root,
+  resetState,
+  setupTestEnv,
+  teardownTestEnv,
+} from './helpers/test-env.js';
+
+const individual = root + '/individual';
+const platform = root + '/platform';
+const learning = platform + '/learning';
+const bearer = (token) => ({ authorization: 'Bearer ' + token });
+const data = (response) => response.body.data;
+const status = (expected) => (response) =>
+  assert.equal(response.status, expected, JSON.stringify(response.body));
+
+function paper(...questions) {
+  return {
+    markingScheme: 'section',
+    sections: [{ title: 'Section A', marksPerQuestion: 1, questions }],
+  };
+}
+
+const window = () => ({
+  scheduleStart: new Date(Date.now() + 86_400_000).toISOString(),
+  scheduleEnd: new Date(Date.now() + 86_400_000 + 3_600_000).toISOString(),
+  durationMinutes: 20,
+});
+
+describe('Individual learning and the Global bank', () => {
+  before(setupTestEnv);
+  after(teardownTestEnv);
+
+  let superAdmin;
+  let organisation;
+  let subject;
+  let topic;
+  let question;
+
+  beforeEach(async () => {
+    await resetState();
+    const password = PASSWORDS.valid;
+    await PlatformAdmin.create({
+      email: 'platform@exam.test',
+      passwordHash: await hashPassword(password),
+    });
+    superAdmin = bearer(
+      data(
+        await request(app)
+          .post(platform + '/login')
+          .send({ email: 'platform@exam.test', password })
+          .expect(status(200)),
+      ).accessToken,
+    );
+
+    const staff = await createUser();
+    organisation = bearer(
+      data(
+        await request(app)
+          .post(prefix + '/auth/login')
+          .send({ email: staff.email, password })
+          .expect(status(200)),
+      ).accessToken,
+    );
+
+    subject = data(
+      await request(app)
+        .post(learning + '/subjects')
+        .set(superAdmin)
+        .send({ code: 'GLOBAL', name: 'Global curriculum' })
+        .expect(status(201)),
+    );
+    topic = data(
+      await request(app)
+        .post(learning + '/topics')
+        .set(superAdmin)
+        .send({ subjectId: subject.id, name: 'Energy' })
+        .expect(status(201)),
+    );
+    const schoolClass = data(
+      await request(app)
+        .post(learning + '/classes')
+        .set(superAdmin)
+        .send({ code: 'GCLASS', name: 'Global class' })
+        .expect(status(201)),
+    );
+    const board = data(
+      await request(app)
+        .post(learning + '/boards')
+        .set(superAdmin)
+        .send({ code: 'GBOARD', name: 'Global board' })
+        .expect(status(201)),
+    );
+    question = data(
+      await request(app)
+        .post(learning + '/questions')
+        .set(superAdmin)
+        .send({
+          subjectId: subject.id,
+          topicIds: [topic.id],
+          boardIds: [board.id],
+          classIds: [schoolClass.id],
+          difficulty: 'easy',
+          type: 'mcq_single',
+          stem: 'Original Global question',
+          options: [
+            { key: 'a', text: 'One' },
+            { key: 'b', text: 'Two' },
+          ],
+          correctAnswer: 'a',
+        })
+        .expect(status(201)),
+    );
+  });
+
+  async function signup(email, academicProfile = {}) {
+    const session = await request(app)
+      .post(individual + '/auth/register')
+      .send({
+        fullName: 'Individual Learner',
+        email,
+        password: PASSWORDS.valid,
+        role: 'admin',
+        academicProfile,
+      })
+      .expect(status(200));
+    assert.equal(data(session).user.role, 'individual');
+    assert.match(session.headers['set-cookie'][0], /Path=\/api\/v1\/individual\/auth/);
+    return { session, token: bearer(data(session).accessToken) };
+  }
+
+  it('gives Super Admin curriculum screens counts from the Global bank', async () => {
+    for (const catalog of ['subjects', 'classes', 'boards']) {
+      const metrics = data(
+        await request(app)
+          .get(learning + '/admin/' + catalog)
+          .set(superAdmin)
+          .expect(status(200)),
+      );
+      assert.equal(metrics.length, 1);
+      assert.equal(metrics[0].activeQuestionCount, 1);
+
+      const local = data(
+        await request(app)
+          .get(prefix + '/admin/' + catalog)
+          .set(organisation)
+          .expect(status(200)),
+      );
+      assert.deepEqual(local, []);
+      await request(app)
+        .get(learning + '/admin/' + catalog)
+        .set(organisation)
+        .expect(status(403));
+    }
+  });
+
+  it('limits organisation mocks by batch or class and keeps plan metadata platform-only', async () => {
+    const localSubject = await createSubject({ code: 'LOCAL', name: 'Local subject' });
+    const [paperClass, audienceClass] = await SchoolClass.create([
+      { code: 'CLASS-9', name: 'Class 9' },
+      { code: 'CLASS-10', name: 'Class 10' },
+    ]);
+    const students = await Promise.all(
+      ['BATCH-A', 'CLASS-10', 'CLASS-9'].map((batch) => createUser({ role: ROLES.STUDENT, batch })),
+    );
+    const [batchStudent, classStudent, outsider] = await Promise.all(
+      students.map(async ({ email, password }) =>
+        bearer(
+          data(
+            await request(app)
+              .post(prefix + '/auth/login')
+              .send({ email, password })
+              .expect(status(200)),
+          ).accessToken,
+        ),
+      ),
+    );
+
+    const mock = data(
+      await request(app)
+        .post(prefix + '/mock-exams')
+        .set(organisation)
+        .send({
+          title: 'School practice',
+          subjectIds: [localSubject.id],
+          classIds: [paperClass.id],
+          durationMinutes: 20,
+        })
+        .expect(status(201)),
+    );
+    const mockPath = prefix + '/mock-exams/' + mock.id;
+    const attemptPath = prefix + '/attempts/mock/' + mock.id;
+    assert.equal(mock.scheduleStart, undefined);
+    assert.equal(mock.scheduleEnd, undefined);
+    await request(app)
+      .patch(mockPath)
+      .set(organisation)
+      .send({ durationMinutes: 12 })
+      .expect(status(200));
+    const catalog = async (student) =>
+      data(
+        await request(app)
+          .get(prefix + '/attempts/catalog')
+          .set(student)
+          .expect(status(200)),
+      ).mocks;
+
+    await request(app)
+      .put(mockPath + '/paper')
+      .set(organisation)
+      .send(paper({ questionId: question.id, source: 'global' }))
+      .expect(status(200));
+
+    // Previously stored commercial fields never affect or appear on organisation mock responses.
+    await MockExam.updateOne(
+      { _id: mock.id },
+      {
+        $set: {
+          price: { amountMinor: 5000, currency: 'INR' },
+          planIds: [new Types.ObjectId()],
+        },
+      },
+    );
+    // Existing mocks can still have legacy timing metadata in storage.
+    await MockExam.collection.updateOne(
+      { _id: new Types.ObjectId(mock.id) },
+      { $set: { ...window(), durationMinutes: 12, 'settings.graceSeconds': 120 } },
+    );
+    const published = data(
+      await request(app)
+        .post(mockPath + '/publish')
+        .set(organisation)
+        .expect(status(200)),
+    );
+    assert.equal(published.price, undefined);
+    assert.equal(published.planIds, undefined);
+    assert.equal(published.scheduleStart, undefined);
+    assert.equal(published.scheduleEnd, undefined);
+    assert.equal(published.settings.graceSeconds, undefined);
+    assert.equal((await catalog(outsider))[0].id, mock.id);
+    assert.equal((await catalog(outsider))[0].price, undefined);
+    assert.equal((await catalog(outsider))[0].scheduleStart, undefined);
+
+    await request(app)
+      .get(prefix + '/mock-exams/plans')
+      .set(organisation)
+      .expect(status(422));
+    await request(app)
+      .patch(mockPath + '/metadata')
+      .set(organisation)
+      .send({ batches: ['BATCH-A'], price: null, planIds: [] })
+      .expect(status(422));
+    await request(app)
+      .patch(mockPath + '/metadata')
+      .set(organisation)
+      .send({ batches: ['UNKNOWN'] })
+      .expect(status(400));
+    await request(app)
+      .patch(mockPath + '/metadata')
+      .set(organisation)
+      .send({ classIds: [new Types.ObjectId().toHexString()] })
+      .expect(status(400));
+    await request(app)
+      .patch(mockPath + '/metadata')
+      .set(organisation)
+      .send({ batches: ['BATCH-A'], classIds: [audienceClass.id] })
+      .expect(status(200));
+
+    assert.equal((await catalog(batchStudent))[0].id, mock.id);
+    assert.equal((await catalog(classStudent))[0].id, mock.id);
+    assert.deepEqual(await catalog(outsider), []);
+    for (const changes of [
+      { studentIds: [students[1].user.id] },
+      { removeStudentIds: [students[1].user.id] },
+    ]) {
+      await request(app)
+        .put(prefix + '/batches/students')
+        .query({ name: 'BATCH-A' })
+        .set(organisation)
+        .send(changes)
+        .expect(status(200));
+      assert.equal((await catalog(classStudent))[0].id, mock.id);
+    }
+    await request(app)
+      .post(attemptPath + '/enrol')
+      .set(outsider)
+      .expect(status(404));
+    await request(app)
+      .post(attemptPath + '/start')
+      .set(outsider)
+      .expect(status(404));
+
+    await request(app)
+      .post(attemptPath + '/enrol')
+      .set(batchStudent)
+      .expect(status(201));
+    const attempt = data(
+      await request(app)
+        .post(attemptPath + '/start')
+        .set(batchStudent)
+        .expect(status(201)),
+    );
+    assert.equal(Date.parse(attempt.serverEndAt) - Date.parse(attempt.startAt), 12 * 60_000);
+    await request(app)
+      .patch(mockPath + '/metadata')
+      .set(organisation)
+      .send({ batches: [] })
+      .expect(status(200));
+    assert.equal((await catalog(classStudent))[0].id, mock.id);
+    assert.deepEqual(await catalog(batchStudent), []);
+
+    const mine = data(
+      await request(app)
+        .get(prefix + '/attempts/mine')
+        .set(batchStudent)
+        .expect(status(200)),
+    ).items[0];
+    assert.equal(mine.locked, true);
+    assert.equal(mine.canRetake, false);
+    assert.equal(
+      data(
+        await request(app)
+          .post(attemptPath + '/start')
+          .set(batchStudent)
+          .expect(status(201)),
+      ).id,
+      attempt.id,
+    );
+    await request(app)
+      .post(prefix + '/attempts/' + attempt.id + '/submit')
+      .set(batchStudent)
+      .send({})
+      .expect(status(200));
+    await request(app)
+      .post(attemptPath + '/start')
+      .set(batchStudent)
+      .expect(status(404));
+
+    await request(app)
+      .patch(mockPath + '/metadata')
+      .set(organisation)
+      .send({ classIds: [] })
+      .expect(status(200));
+    assert.equal((await catalog(outsider))[0].id, mock.id);
+  });
+
+  it('isolates signup, reset, sessions and plans, and pins open attempts after plan removal', async () => {
+    const batch = data(
+      await request(app)
+        .post(learning + '/academic-options')
+        .set(superAdmin)
+        .send({ kind: 'batch', name: 'Batch one' })
+        .expect(status(201)),
+    );
+    const course = data(
+      await request(app)
+        .post(learning + '/academic-options')
+        .set(superAdmin)
+        .send({ kind: 'course', name: 'Course one' })
+        .expect(status(201)),
+    );
+    const plan = data(
+      await request(app)
+        .post(learning + '/plans')
+        .set(superAdmin)
+        .send({ name: 'Individual Plus' })
+        .expect(status(201)),
+    );
+    const { token, session } = await signup('individual@exam.test', { batchId: batch._id });
+    const other = await signup('other@exam.test');
+    await request(app)
+      .get(prefix + '/profile')
+      .set(token)
+      .expect(status(401));
+    await request(app)
+      .get(individual + '/profile')
+      .set(organisation)
+      .expect(status(401));
+    await request(app)
+      .get(learning + '/accounts')
+      .set(token)
+      .expect(status(403));
+    await request(app)
+      .get(individual + '/attempts/mine')
+      .set(token)
+      .expect(200, { success: true, data: { items: [] } });
+    assert.equal(
+      data(
+        await request(app)
+          .get(platform + '/plans')
+          .set(superAdmin)
+          .expect(status(200)),
+      ).some((row) => row._id === plan._id),
+      false,
+    );
+
+    const mock = data(
+      await request(app)
+        .post(learning + '/mock-exams')
+        .set(superAdmin)
+        .send({ title: 'Super Admin mock', subjectIds: [subject.id], durationMinutes: 20 })
+        .expect(status(201)),
+    );
+    const mockPath = learning + '/mock-exams/' + mock.id;
+    await request(app)
+      .put(mockPath + '/paper')
+      .set(superAdmin)
+      .send(paper({ questionId: question.id }))
+      .expect(status(200));
+    await request(app)
+      .post(mockPath + '/publish')
+      .set(superAdmin)
+      .expect(status(200));
+    await request(app)
+      .patch(mockPath + '/metadata')
+      .set(superAdmin)
+      .send({
+        eligibility: { batchIds: [batch._id], courseIds: [course._id] },
+        planIds: [plan._id],
+        price: { amountMinor: 12900, currency: 'INR' },
+      })
+      .expect(status(200));
+
+    const catalog = () => request(app).get(individual + '/attempts/catalog');
+    assert.equal(data(await catalog().set(other.token).expect(status(200))).mocks.length, 0);
+    assert.equal(data(await catalog().set(token).expect(status(200))).mocks[0].locked, true);
+    const mockAttempt = individual + '/attempts/mock/' + mock.id;
+    await request(app)
+      .post(mockAttempt + '/enrol')
+      .set(token)
+      .expect(status(403));
+    const learnerProfile = data(
+      await request(app)
+        .get(individual + '/profile')
+        .set(token)
+        .expect(status(200)),
+    );
+    const planPath = learning + '/accounts/' + learnerProfile.id + '/plan';
+    await request(app)
+      .patch(planPath)
+      .set(superAdmin)
+      .send({ planId: plan._id })
+      .expect(status(200));
+    const listing = data(await catalog().set(token).expect(status(200))).mocks[0];
+    assert.equal(listing.locked, false);
+    assert.equal(listing.price.amountMinor, 12900);
+    await request(app)
+      .post(mockAttempt + '/enrol')
+      .set(token)
+      .expect(status(201));
+    const started = data(
+      await request(app)
+        .post(mockAttempt + '/start')
+        .set(token)
+        .expect(status(201)),
+    );
+    await request(app).patch(planPath).set(superAdmin).send({ planId: null }).expect(status(200));
+    const resumed = data(
+      await request(app)
+        .post(mockAttempt + '/start')
+        .set(token)
+        .expect(status(201)),
+    );
+    assert.equal(resumed.id, started.id);
+    const attemptPath = individual + '/attempts/' + started.id;
+    await request(app)
+      .get(attemptPath + '/paper')
+      .set(token)
+      .expect(status(200));
+    await request(app)
+      .post(attemptPath + '/submit')
+      .set(token)
+      .send({})
+      .expect(status(200));
+    await request(app)
+      .post(mockAttempt + '/start')
+      .set(token)
+      .expect(status(403));
+
+    await request(app)
+      .post(prefix + '/auth/refresh')
+      .set('Cookie', session.headers['set-cookie'][0].split(';')[0])
+      .send({})
+      .expect(status(401));
+    const reset = data(
+      await request(app)
+        .post(individual + '/auth/forgot-password')
+        .send({ email: 'individual@exam.test' })
+        .expect(status(200)),
+    );
+    assert.match(reset.resetUrl, /\/individual\/reset-password/);
+    await request(app)
+      .post(individual + '/auth/reset-password')
+      .send({ token: reset.resetToken, newPassword: PASSWORDS.replacement })
+      .expect(status(200));
+    await request(app)
+      .post(individual + '/auth/login')
+      .send({ email: 'individual@exam.test', password: PASSWORDS.replacement })
+      .expect(status(200));
+  });
+
+  it('freezes Global questions for regular and mock papers without matching curriculum', async () => {
+    const localSubject = await createSubject({ code: 'LOCAL', name: 'Local curriculum' });
+    const { user: student } = await createUser({ role: ROLES.STUDENT });
+    const local = await Question.create({
+      createdBy: student._id,
+      subjectId: localSubject._id,
+      type: 'fill_blank',
+      stem: 'Private question',
+      correctAnswer: ['private'],
+    });
+    const bankPath = prefix + '/global-bank/questions';
+    const shared = data(await request(app).get(bankPath).set(organisation).expect(status(200)));
+    assert.deepEqual(
+      shared.map((entry) => entry.id),
+      [question.id],
+    );
+    assert.equal(shared[0].correctAnswer, undefined);
+    await request(app)
+      .patch(prefix + '/questions/' + question.id)
+      .set(organisation)
+      .send({ isActive: false })
+      .expect(status(404));
+
+    const entries = [{ questionId: local.id }, { questionId: question.id, source: 'global' }];
+    const savePaper = (path, ...items) =>
+      request(app)
+        .put(path + '/paper')
+        .set(organisation)
+        .send(paper(...items));
+
+    const exam = data(
+      await request(app)
+        .post(prefix + '/exams')
+        .set(organisation)
+        .send({
+          title: 'Mixed exam',
+          subjectIds: [localSubject.id],
+          ...window(),
+        })
+        .expect(status(201)),
+    );
+    const examPath = prefix + '/exams/' + exam.id;
+    await request(app)
+      .put(examPath + '/assignments')
+      .set(organisation)
+      .send({ batches: [], studentIds: [student.id] })
+      .expect(status(200));
+    await savePaper(examPath, ...entries).expect(status(200));
+
+    const mock = data(
+      await request(app)
+        .post(prefix + '/mock-exams')
+        .set(organisation)
+        .send({
+          title: 'Mixed mock',
+          subjectIds: [localSubject.id],
+          ...window(),
+        })
+        .expect(status(201)),
+    );
+    const mockPath = prefix + '/mock-exams/' + mock.id;
+    const original = data(await savePaper(mockPath, ...entries).expect(status(200))).sections[0]
+      .questions[1];
+    assert.equal(original.source, 'global');
+    assert.equal(original.question.correctAnswer, undefined);
+    await request(app)
+      .patch(learning + '/questions/' + question.id)
+      .set(superAdmin)
+      .send({ stem: 'Edited Global question', correctAnswer: 'b' })
+      .expect(status(200));
+    const unchanged = data(await savePaper(mockPath, ...entries).expect(status(200))).sections[0]
+      .questions[1];
+    assert.equal(unchanged.question.stem, original.question.stem);
+    assert.equal(unchanged.question.id, original.question.id);
+    await savePaper(mockPath, entries[0]).expect(status(200));
+    const replaced = data(await savePaper(mockPath, ...entries).expect(status(200))).sections[0]
+      .questions[1];
+    assert.match(replaced.question.stem, /Edited Global question/);
+    assert.notEqual(replaced.question.id, original.question.id);
+    await request(app)
+      .patch(learning + '/questions/' + question.id)
+      .set(superAdmin)
+      .send({ isActive: false })
+      .expect(status(200));
+
+    await request(app)
+      .post(examPath + '/publish')
+      .set(organisation)
+      .expect(status(200));
+    await request(app)
+      .post(mockPath + '/publish')
+      .set(organisation)
+      .expect(status(200));
+    const regular = await ExamSnapshot.findOne({ examId: exam.id }).select('+answerKey');
+    const practice = await MockExamSnapshot.findOne({ mockExamId: mock.id }).select('+answerKey');
+    assert.match(regular.paper[1].stem, /Original Global question/);
+    assert.equal(
+      regular.answerKey.find(
+        (entry) => String(entry.questionId) === String(regular.paper[1].questionId),
+      ).correctAnswer,
+      'a',
+    );
+    assert.match(practice.paper[1].stem, /Edited Global question/);
+    assert.equal(
+      practice.answerKey.find(
+        (entry) => String(entry.questionId) === String(practice.paper[1].questionId),
+      ).correctAnswer,
+      'b',
+    );
+    assert.equal(await PaperQuestionSnapshot.countDocuments(), 2);
+    assert.equal(await Question.countDocuments(), 1);
+
+    for (const [sourceType, snapshot, paperId] of [
+      ['exam', regular, exam.id],
+      ['mock_exam', practice, mock.id],
+    ]) {
+      const attempt = await ExamAttempt.create({
+        sourceType,
+        ...(sourceType === 'exam' ? { examId: paperId } : { mockExamId: paperId }),
+        studentId: student.id,
+        snapshotVersion: snapshot.version,
+        status: 'submitted',
+        startAt: new Date(Date.now() - 60_000),
+        serverEndAt: new Date(Date.now() + 60_000),
+        submittedAt: new Date(),
+        shuffleSeed: 'test',
+        maxScore: 2,
+      });
+      await writeLiveAnswers(
+        attempt.id,
+        [
+          {
+            questionId: String(snapshot.paper[0].questionId),
+            value: 'private',
+            savedAt: new Date().toISOString(),
+          },
+          {
+            questionId: String(snapshot.paper[1].questionId),
+            value: sourceType === 'exam' ? 'a' : 'b',
+            savedAt: new Date().toISOString(),
+          },
+        ],
+        3600,
+      );
+      assert.equal((await gradingProcessor({ data: { attemptId: attempt.id } })).score, 2);
+    }
+    assert.equal(await withPlatformScope(async () => PlatformQuestion.countDocuments()), 1);
+  });
+
+  it('keeps Global media referenced by an organisation draft or published snapshot', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'ems-global-media-'));
+    try {
+      const folder = join(directory, PLATFORM_LEARNER_SCOPE, 'unsorted');
+      await mkdir(folder, { recursive: true });
+      const [used, unused] = [new Types.ObjectId().toString(), new Types.ObjectId().toString()];
+      const old = new Date(Date.now() - 8 * 86_400_000);
+      for (const id of [used, unused]) {
+        const file = join(folder, id + '-test.png');
+        await writeFile(file, 'fixture');
+        await utimes(file, old, old);
+      }
+      await PaperQuestionSnapshot.create({
+        paperKind: 'exam',
+        paperId: new Types.ObjectId(),
+        sourceQuestionId: question.id,
+        content: { media: [{ fileId: used }] },
+        correctAnswer: 'a',
+      });
+      assert.equal(await cleanOrphanedQuestionImages(directory), 1);
+      assert.deepEqual(await readdir(folder), [used + '-test.png']);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('generates private topic-and-difficulty mocks idempotently and recovers grading', async () => {
+    const { token } = await signup('practice@exam.test');
+    const other = await signup('practice-other@exam.test');
+    const myResults = async (auth) =>
+      data(
+        await request(app)
+          .get(individual + '/attempts/results/mine')
+          .set(auth)
+          .expect(status(200)),
+      );
+    assert.deepEqual(await myResults(token), {
+      items: [],
+      summary: { total: 0, averagePercent: 0, bestPercent: 0, exams: 0, mocks: 0 },
+    });
+    const contrastingTopic = data(
+      await request(app)
+        .post(learning + '/topics')
+        .set(superAdmin)
+        .send({ subjectId: subject.id, name: 'Other topic' })
+        .expect(status(201)),
+    );
+    await withPlatformScope(async () => {
+      const base = {
+        subjectId: subject.id,
+        type: 'fill_blank',
+        correctAnswer: ['energy'],
+        createdBy: new Types.ObjectId(),
+      };
+      await PlatformQuestion.create([
+        { ...base, stem: 'Hard topic match', topicIds: [topic.id], difficulty: 'hard' },
+        {
+          ...base,
+          stem: 'Easy but other topic',
+          topicIds: [contrastingTopic.id],
+          difficulty: 'easy',
+        },
+      ]);
+    });
+    const input = {
+      requestId: randomUUID(),
+      topicIds: [topic.id],
+      difficulty: 'easy',
+      count: 2,
+      durationMinutes: 10,
+    };
+    const failure = await request(app)
+      .post(individual + '/practice')
+      .set(token)
+      .send(input)
+      .expect(status(400));
+    assert.equal(failure.body.error.details.availableCount, 1);
+    assert.deepEqual(
+      data(
+        await request(app)
+          .get(individual + '/attempts/mine')
+          .set(token)
+          .expect(status(200)),
+      ).items,
+      [],
+    );
+    const batch = await Promise.all(
+      Array.from({ length: 2 }, () =>
+        request(app)
+          .post(individual + '/practice')
+          .set(token)
+          .send({ ...input, count: 1 })
+          .expect(status(201)),
+      ),
+    );
+    const mockId = data(batch[0]).id;
+    assert.equal(data(batch[1]).id, mockId);
+    await request(app)
+      .post(individual + '/practice')
+      .set(token)
+      .send({ ...input, count: 1, durationMinutes: 15 })
+      .expect(status(409));
+    const two = data(
+      await request(app)
+        .post(individual + '/practice')
+        .set(token)
+        .send({ ...input, requestId: randomUUID(), topicIds: [topic.id, contrastingTopic.id] })
+        .expect(status(201)),
+    );
+    const twoSnapshot = await withPlatformScope(async () =>
+      MockExamSnapshot.findOne({ mockExamId: two.id }),
+    );
+    assert.equal(new Set(twoSnapshot.paper.map((entry) => String(entry.questionId))).size, 2);
+    assert.equal(twoSnapshot.scheduleStart, undefined);
+    assert.equal(twoSnapshot.scheduleEnd, undefined);
+    const path = individual + '/attempts/mock/' + mockId;
+    await request(app)
+      .post(path + '/enrol')
+      .set(other.token)
+      .expect(status(404));
+    await request(app)
+      .post(path + '/start')
+      .set(other.token)
+      .expect(status(404));
+    await request(app)
+      .get(learning + '/mock-exams/' + mockId)
+      .set(superAdmin)
+      .expect(status(404));
+    const attempt = data(
+      await request(app)
+        .post(path + '/start')
+        .set(token)
+        .expect(status(201)),
+    );
+    const attemptUrl = individual + '/attempts/' + attempt.id;
+    assert.equal(Date.parse(attempt.serverEndAt) - Date.parse(attempt.startAt), 10 * 60_000);
+    const resumed = data(
+      await request(app)
+        .post(path + '/start')
+        .set(token)
+        .expect(status(201)),
+    );
+    assert.equal(resumed.id, attempt.id);
+    assert.equal(resumed.serverEndAt, attempt.serverEndAt);
+    const pendingHistory = await myResults(token);
+    assert.equal(pendingHistory.items.length, 1);
+    assert.equal(pendingHistory.items[0].attemptId, attempt.id);
+    assert.equal(pendingHistory.items[0].status, 'in_progress');
+    assert.equal(pendingHistory.items[0].score, null);
+    const json = data(
+      await request(app)
+        .get(attemptUrl + '/paper')
+        .set(token)
+        .expect(status(200)),
+    );
+    assert.equal(json.questions.length, 1);
+    assert.equal(json.questions[0].correctAnswer, undefined);
+    assert.equal(json.scheduleStart, undefined);
+    assert.equal(json.scheduleEnd, undefined);
+    await withPlatformScope(async () => {
+      await writeLiveAnswers(
+        attempt.id,
+        [
+          {
+            questionId: question.id,
+            value: 'a',
+            savedAt: new Date().toISOString(),
+            version: 1,
+          },
+        ],
+        3600,
+      );
+      await ExamAttempt.updateOne(
+        { _id: attempt.id },
+        { $set: { serverEndAt: new Date(Date.now() - 1000) } },
+      );
+    });
+    await recoverAttempts();
+    const result = await withPlatformScope(() =>
+      gradingProcessor({ data: { attemptId: attempt.id } }),
+    );
+    assert.equal(result.score, 1);
+    const history = await myResults(token);
+    assert.equal(history.items.length, 1);
+    assert.equal(history.items[0].mockExamId, mockId);
+    assert.equal(history.items[0].status, 'graded');
+    assert.equal(history.items[0].isPublished, true);
+    assert.equal(history.items[0].score, 1);
+    assert.deepEqual(history.summary, {
+      total: 1,
+      averagePercent: 100,
+      bestPercent: 100,
+      exams: 0,
+      mocks: 1,
+    });
+    assert.deepEqual((await myResults(other.token)).items, []);
+    await request(app)
+      .get(attemptUrl + '/result')
+      .set(token)
+      .expect(status(200));
+    await request(app)
+      .get(attemptUrl + '/result')
+      .set(other.token)
+      .expect(status(403));
+
+    const retake = data(
+      await request(app)
+        .post(path + '/start')
+        .set(token)
+        .expect(status(201)),
+    );
+    const expiredDeadline = await withPlatformScope(async () =>
+      ExamAttempt.updateOne(
+        { _id: retake.id },
+        { $set: { serverEndAt: new Date(Date.now() - 1_000) } },
+      ),
+    );
+    assert.equal(expiredDeadline.modifiedCount, 1);
+    const lateSave = await request(app)
+      .put(individual + '/attempts/' + retake.id + '/answers')
+      .set(token)
+      .send({
+        answers: [{ questionId: json.questions[0].questionId, value: 'a' }],
+        clientSavedAt: new Date().toISOString(),
+      })
+      .expect(status(409));
+    assert.equal(lateSave.body.error.code, 'ATTEMPT_TIME_UP');
+    const next = data(
+      await request(app)
+        .post(path + '/start')
+        .set(token)
+        .expect(status(201)),
+    );
+    assert.notEqual(next.id, retake.id);
+    assert.equal(Date.parse(next.serverEndAt) - Date.parse(next.startAt), 10 * 60_000);
+    const expired = await withPlatformScope(async () => ExamAttempt.findById(retake.id));
+    assert.equal(expired.status, 'submitted');
+  });
+});

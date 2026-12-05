@@ -1,0 +1,161 @@
+export const BOARDS = [
+  { code: 'CBSE', name: 'CBSE', description: 'Central Board of Secondary Education', order: 10 },
+  {
+    code: 'ICSE',
+    name: 'ICSE',
+    description: 'Indian Certificate of Secondary Education',
+    order: 20,
+  },
+  { code: 'ISC', name: 'ISC', description: 'Indian School Certificate', order: 30 },
+  { code: 'STATE', name: 'State Board', description: 'State education boards', order: 40 },
+  {
+    code: 'NIOS',
+    name: 'NIOS',
+    description: 'National Institute of Open Schooling',
+    order: 50,
+    isActive: false,
+  },
+];
+
+export const CLASSES = [
+  { code: 'CLASS-6', name: 'Class 6', order: 5 },
+  { code: 'CLASS-7', name: 'Class 7', order: 6 },
+  { code: 'CLASS-8', name: 'Class 8', order: 7 },
+  { code: 'CLASS-9', name: 'Class 9', order: 10 },
+  { code: 'CLASS-10', name: 'Class 10', order: 20 },
+  { code: 'CLASS-11', name: 'Class 11', order: 30 },
+  { code: 'CLASS-12', name: 'Class 12', order: 40 },
+  { code: 'JEE-MAIN', name: 'JEE Main', description: 'Engineering entrance', order: 50 },
+  { code: 'NEET', name: 'NEET', description: 'Medical entrance', order: 60 },
+  { code: 'CUET', name: 'CUET', description: 'Common University Entrance Test', order: 70 },
+];
+
+export const SUBJECTS = [
+  { code: 'MATH', name: 'Mathematics' },
+  { code: 'SCI', name: 'Science' },
+  { code: 'PHY', name: 'Physics' },
+  { code: 'CHEM', name: 'Chemistry' },
+  { code: 'ENG', name: 'English' },
+  { code: 'BIO', name: 'Biology' },
+  { code: 'CS', name: 'Computer Science' },
+  { code: 'HIST', name: 'History' },
+  { code: 'GEO', name: 'Geography' },
+  { code: 'CIV', name: 'Civics', isActive: false },
+];
+
+const MATH_TOPICS = [
+  'Number systems',
+  'Fractions and percentages',
+  'Algebra',
+  'Geometry',
+  'Statistics',
+];
+export const SUBJECT_TOPICS = {
+  MATH: MATH_TOPICS,
+  'DEMO-MATH': MATH_TOPICS,
+  SCI: ['Plant biology', 'Cells', 'Ecosystems', 'States of matter', 'Sound'],
+  PHY: ['Motion and forces', 'Work and energy', 'Gravitation', 'Electricity', 'Optics'],
+  CHEM: [
+    'Atomic structure',
+    'Periodic table',
+    'Chemical bonding',
+    'Acids, bases and salts',
+    'Organic chemistry',
+  ],
+  ENG: ['Grammar', 'Vocabulary', 'Reading comprehension', 'Literary devices', 'Writing'],
+  BIO: ['Cell biology', 'Genetics', 'Digestion', 'Circulation', 'Plant physiology'],
+  CS: [
+    'Number systems',
+    'Algorithms',
+    'Data structures',
+    'Object-oriented programming',
+    'Databases',
+  ],
+  HIST: [
+    'Ancient India',
+    'Medieval India',
+    'Modern India',
+    'Indian freedom movement',
+    'World history',
+  ],
+  GEO: ['Earth and its movements', 'Landforms', 'Rivers', 'Climate', 'Map skills'],
+  CIV: [
+    'Constitution',
+    'Democracy',
+    'Rights and duties',
+    'Local government',
+    'Public institutions',
+  ],
+};
+
+export const TOPIC_TAGS = {
+  MATH: {
+    'Number systems': ['primes', 'number-line', 'hcf-lcm'],
+    'Fractions and percentages': ['percentages'],
+    Algebra: ['algebra', 'series'],
+    Geometry: ['geometry', 'pythagoras', 'triangles', 'polygons', 'quadrilaterals', 'circles'],
+    Statistics: ['statistics'],
+  },
+  SCI: {
+    'Plant biology': ['plants'],
+    Cells: ['cell'],
+    Ecosystems: ['ecology'],
+    'States of matter': ['states-of-matter'],
+    Sound: ['sound'],
+    'Measurement and units': ['units'],
+    'Materials and properties': ['materials'],
+    'Chemical symbols': ['symbols'],
+  },
+  PHY: {
+    'Motion and forces': ['kinematics'],
+    'Work and energy': ['energy'],
+    Gravitation: ['gravitation'],
+    Electricity: ['current-electricity', 'electrostatics', 'circuits'],
+    Optics: ['optics'],
+    'Units and dimensions': ['dimensions'],
+    Vectors: ['vectors'],
+  },
+  CHEM: {
+    'Atomic structure': ['atomic-structure'],
+    'Periodic table': ['periodic-table'],
+    'Chemical bonding': ['molecules'],
+    'Acids, bases and salts': ['acids-bases', 'ph', 'salts'],
+    'Organic chemistry': ['organic'],
+    'States of matter': ['matter'],
+  },
+  ENG: {
+    Grammar: ['grammar', 'nouns', 'verbs', 'tenses'],
+    Vocabulary: ['vocabulary'],
+    'Literary devices': ['literary-devices'],
+  },
+  BIO: {
+    'Cell biology': ['cell'],
+    Genetics: ['genetics'],
+    Digestion: ['digestion'],
+    Circulation: ['blood', 'circulation'],
+    'Plant physiology': ['plants'],
+  },
+  CS: {
+    'Number systems': ['number-system'],
+    Algorithms: ['algorithms'],
+    'Data structures': ['data-structures', 'graphs'],
+    'Object-oriented programming': ['oop'],
+    Databases: ['databases'],
+    'Web development': ['web'],
+    'Python programming': ['python'],
+  },
+  HIST: {
+    'Ancient India': ['ancient-india'],
+    'Modern India': ['modern-india'],
+    'Indian freedom movement': ['freedom-struggle'],
+    Civics: ['civics'],
+  },
+  GEO: {
+    'Geography of India': ['india'],
+    'Earth and its movements': ['earth'],
+    Landforms: ['physiography'],
+    Rivers: ['rivers'],
+    Climate: ['climate'],
+    'Map skills': ['map'],
+  },
+};

@@ -1,0 +1,636 @@
+import { Types } from 'mongoose';
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { withOrganisation } from '#modules/organisations/context.js';
+import { gradingProcessor } from '#jobs/processors/grading.processor.js';
+import { cleanOrphanedQuestionImages } from '#jobs/local-media-cleanup.js';
+import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
+import { Result } from '#modules/reports/result.model.js';
+import { writeLiveAnswers } from '#modules/attempts/attempt-redis.js';
+import { billingSummary } from '#modules/organisations/billing.js';
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, describe, fixtureId, it } from './helpers/tenant.js';
+
+import request from 'supertest';
+
+import { REDIS_KEYS, ROLES } from '#config/constants.js';
+import { getRedis } from '#loaders/redis.js';
+import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
+import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
+import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
+import { Exam } from '#modules/exams/exam.model.js';
+import { Question } from '#modules/questions/question.model.js';
+import { User } from '#modules/users/user.model.js';
+import { createSubject, createUser } from './helpers/factories.js';
+import {
+  app,
+  expectStatus,
+  prefix,
+  resetState,
+  setupTestEnv,
+  teardownTestEnv,
+} from './helpers/test-env.js';
+
+const HOUR = 3_600_000;
+const auth = (token) => ({ authorization: `Bearer ${token}` });
+
+describe('exam builder', () => {
+  before(setupTestEnv);
+  after(teardownTestEnv);
+
+  let token;
+  let math;
+  let questions;
+
+  beforeEach(async () => {
+    await resetState();
+
+    const { email, password, user } = await createUser({ role: ROLES.MODERATOR });
+    const login = expectStatus(
+      await request(app).post(`${prefix}/auth/login`).send({ email, password }),
+      200,
+    );
+    token = login.body.data.accessToken;
+
+    math = await createSubject();
+    await createUser({ role: ROLES.STUDENT, batch: 'BATCH-A' });
+    await createUser({ role: ROLES.STUDENT, batch: 'BATCH-A' });
+
+    questions = await Question.create([
+      {
+        subjectId: math.id,
+        type: 'mcq_single',
+        stem: 'Two plus two?',
+        options: [
+          { key: 'a', text: '3' },
+          { key: 'b', text: '4' },
+        ],
+        correctAnswer: 'b',
+        createdBy: user.id,
+      },
+      {
+        subjectId: math.id,
+        type: 'fill_blank',
+        stem: 'Seven ____ three is ten.',
+        correctAnswer: ['plus'],
+        createdBy: user.id,
+      },
+      {
+        subjectId: math.id,
+        type: 'true_false',
+        stem: '',
+        media: [
+          {
+            url: 'https://ik.imagekit.io/ems-test/exams/questions/610000000000000000000001/triangle.png',
+            fileId: 'tri',
+          },
+        ],
+        options: [
+          { key: 'true', text: 'True' },
+          { key: 'false', text: 'False' },
+        ],
+        correctAnswer: true,
+        createdBy: user.id,
+      },
+    ]);
+  });
+
+  async function createDraft(overrides = {}) {
+    const start = new Date(Date.now() + 24 * HOUR);
+    const response = expectStatus(
+      await request(app)
+        .post(`${prefix}/exams`)
+        .set(auth(token))
+        .send({
+          title: 'Term 1 Mathematics',
+          subjectIds: [math.id],
+          scheduleStart: start.toISOString(),
+          scheduleEnd: new Date(start.getTime() + 2 * HOUR).toISOString(),
+          durationMinutes: 90,
+          ...overrides,
+        }),
+      201,
+    );
+    return response.body.data;
+  }
+
+  const putPaper = (examId, body) =>
+    request(app).put(`${prefix}/exams/${examId}/paper`).set(auth(token)).send(body);
+
+  /** Two sections: A has two questions, B has the diagram question. */
+  const sectionPaper = (overrides = {}) => ({
+    markingScheme: 'section',
+    sections: [
+      {
+        title: 'Section A',
+        marksPerQuestion: 4,
+        negativeMarksPerQuestion: 1,
+        questions: [{ questionId: questions[0].id }, { questionId: questions[1].id }],
+      },
+      {
+        title: 'Section B: Diagrams',
+        instructions: 'Refer to the figure.',
+        marksPerQuestion: 2,
+        negativeMarksPerQuestion: 0,
+        questions: [{ questionId: questions[2].id }],
+      },
+    ],
+    ...overrides,
+  });
+
+  it('creates a draft with one empty section and explains what is missing', async () => {
+    const exam = await createDraft();
+
+    assert.equal(exam.status, 'draft');
+    assert.equal(exam.markingScheme, 'section');
+    assert.equal(exam.sections.length, 1);
+    const failing = exam.readiness.checks
+      .filter((check) => !check.passed)
+      .map((check) => check.code);
+    assert.deepEqual(failing.sort(), [
+      'HAS_QUESTIONS',
+      'HAS_STUDENTS',
+      'MARKS_POSITIVE',
+      'NO_EMPTY_SECTIONS',
+    ]);
+  });
+
+  it('rejects a duration longer than the window', async () => {
+    const start = new Date(Date.now() + 24 * HOUR);
+    const response = await request(app)
+      .post(`${prefix}/exams`)
+      .set(auth(token))
+      .send({
+        title: 'Too long',
+        subjectIds: [math.id],
+        scheduleStart: start.toISOString(),
+        scheduleEnd: new Date(start.getTime() + HOUR).toISOString(),
+        durationMinutes: 90,
+      })
+      .expect(400);
+
+    assert.equal(response.body.error.code, 'DURATION_EXCEEDS_WINDOW');
+  });
+
+  it('applies section-wise marks to every question in a section', async () => {
+    const exam = await createDraft();
+    const response = expectStatus(await putPaper(exam.id, sectionPaper()), 200);
+    const [a, b] = response.body.data.sections;
+
+    assert.equal(a.title, 'Section A');
+    assert.deepEqual(
+      a.questions.map((entry) => [entry.effectiveMarks, entry.effectiveNegativeMarks]),
+      [
+        [4, 1],
+        [4, 1],
+      ],
+    );
+    assert.equal(b.questions[0].effectiveMarks, 2);
+    assert.equal(b.instructions, 'Refer to the figure.');
+    assert.equal(response.body.data.totalMarks, 10);
+    assert.equal(response.body.data.paperSummary.withImages, 1);
+    assert.equal(a.questions[0].question.correctAnswer, undefined, 'no answer keys in the builder');
+  });
+
+  it('applies question-wise marks and ignores section values under that scheme', async () => {
+    const exam = await createDraft();
+    const response = expectStatus(
+      await putPaper(exam.id, {
+        markingScheme: 'question',
+        sections: [
+          {
+            title: 'Only section',
+            marksPerQuestion: 50, // ignored under question-wise marking
+            questions: [
+              { questionId: questions[0].id, marks: 3, negativeMarks: 1 },
+              { questionId: questions[1].id, marks: 1 },
+            ],
+          },
+        ],
+      }),
+      200,
+    );
+
+    const [section] = response.body.data.sections;
+    assert.deepEqual(
+      section.questions.map((entry) => entry.effectiveMarks),
+      [3, 1],
+    );
+    assert.equal(section.questions[1].effectiveNegativeMarks, 0);
+    assert.equal(response.body.data.totalMarks, 4);
+  });
+
+  it('reports every missing or invalid mark for the chosen scheme', async () => {
+    const exam = await createDraft();
+
+    const missing = expectStatus(
+      await putPaper(exam.id, {
+        markingScheme: 'question',
+        sections: [{ title: 'A', questions: [{ questionId: questions[0].id }] }],
+      }),
+      422,
+    );
+    assert.equal(missing.body.error.code, 'INVALID_MARKING');
+    assert.equal(missing.body.error.details[0].field, 'sections.0.questions.0.marks');
+
+    const negative = expectStatus(
+      await putPaper(
+        exam.id,
+        sectionPaper({
+          sections: [
+            {
+              title: 'A',
+              marksPerQuestion: 1,
+              negativeMarksPerQuestion: 2,
+              questions: [{ questionId: questions[0].id }],
+            },
+          ],
+        }),
+      ),
+      422,
+    );
+    assert.equal(negative.body.error.details[0].field, 'sections.0.negativeMarksPerQuestion');
+  });
+
+  it('rejects a question used twice across sections and out-of-subject questions', async () => {
+    const exam = await createDraft();
+
+    const duplicate = await putPaper(exam.id, {
+      markingScheme: 'section',
+      sections: [
+        { title: 'A', marksPerQuestion: 1, questions: [{ questionId: questions[0].id }] },
+        { title: 'B', marksPerQuestion: 1, questions: [{ questionId: questions[0].id }] },
+      ],
+    }).expect(400);
+    assert.equal(duplicate.body.error.code, 'DUPLICATE_QUESTION');
+
+    const physics = await createSubject({ code: 'PHY', name: 'Physics' });
+    const outsider = await Question.create({
+      subjectId: physics.id,
+      type: 'fill_blank',
+      stem: 'Unit of force?',
+      correctAnswer: ['newton'],
+      createdBy: questions[0].createdBy,
+    });
+
+    const mismatch = await putPaper(exam.id, {
+      markingScheme: 'section',
+      sections: [{ title: 'A', marksPerQuestion: 1, questions: [{ questionId: outsider.id }] }],
+    }).expect(400);
+    assert.equal(mismatch.body.error.code, 'QUESTION_SUBJECT_MISMATCH');
+  });
+
+  it('publishes a sectioned snapshot with resolved marks and image URLs', async () => {
+    const explanation = { html: '<p>Adding <strong>two and two</strong> gives four.</p>' };
+    await Question.updateOne({ _id: questions[0].id }, { $set: { explanation } });
+    const exam = await createDraft();
+    await putPaper(exam.id, sectionPaper()).expect(200);
+
+    const batches = expectStatus(
+      await request(app).get(`${prefix}/exams/batches`).set(auth(token)),
+      200,
+    );
+    assert.deepEqual(batches.body.data, [{ batch: 'BATCH-A', label: 'BATCH-A', studentCount: 2 }]);
+
+    await request(app)
+      .put(`${prefix}/exams/${exam.id}/assignments`)
+      .set(auth(token))
+      .send({ batches: ['BATCH-A'] })
+      .expect(200);
+
+    const published = expectStatus(
+      await request(app).post(`${prefix}/exams/${exam.id}/publish`).set(auth(token)),
+      200,
+    );
+    assert.equal(published.body.data.status, 'published');
+    assert.equal(published.body.data.snapshotVersion, 1);
+
+    const snapshot = await ExamSnapshot.findOne({ examId: exam.id, version: 1 }).select(
+      '+answerKey',
+    );
+    assert.equal(snapshot.markingScheme, 'section');
+    assert.deepEqual(
+      snapshot.sections.map((section) => [section.title, section.questionCount]),
+      [
+        ['Section A', 2],
+        ['Section B: Diagrams', 1],
+      ],
+    );
+    assert.deepEqual(
+      snapshot.paper.map((entry) => [entry.marks, entry.negativeMarks]),
+      [
+        [4, 1],
+        [4, 1],
+        [2, 0],
+      ],
+    );
+    assert.equal(snapshot.paper[2].media[0].fileId, 'tri');
+    assert.equal(snapshot.answerKey.length, 3);
+    assert.equal(snapshot.answerKey.find((entry) => String(entry.questionId) === questions[0].id).explanation.html, explanation.html);
+
+    const redis = getRedis();
+    const cachedPaper = JSON.parse(await redis.get(REDIS_KEYS.examSnapshot(exam.id, 1)));
+    assert.equal(cachedPaper.sections.length, 2);
+    assert.ok(
+      cachedPaper.questions.every((question) => question.correctAnswer === undefined && question.explanation === undefined),
+      'student paper never carries answer keys or explanations',
+    );
+    assert.ok(await redis.get(REDIS_KEYS.examAnswerKey(exam.id, 1)));
+
+    const locked = await request(app)
+      .patch(`${prefix}/exams/${exam.id}`)
+      .set(auth(token))
+      .send({ title: 'Renamed' })
+      .expect(409);
+    assert.equal(locked.body.error.code, 'EXAM_LOCKED');
+
+    await request(app).post(`${prefix}/exams/${exam.id}/unpublish`).set(auth(token)).expect(200);
+    const republished = expectStatus(
+      await request(app).post(`${prefix}/exams/${exam.id}/publish`).set(auth(token)),
+      200,
+    );
+    assert.equal(republished.body.data.snapshotVersion, 2);
+    const mock = await request(app)
+      .post(prefix + '/mock-exams')
+      .set(auth(token))
+      .send({
+        title: 'Practice paper',
+        subjectIds: [math.id],
+        durationMinutes: 30,
+        scheduleStart: exam.scheduleStart,
+        scheduleEnd: exam.scheduleEnd,
+      })
+      .expect(201);
+    const path = prefix + '/mock-exams/' + mock.body.data.id;
+    await request(app)
+      .put(path + '/paper')
+      .set(auth(token))
+      .send(sectionPaper())
+      .expect(200);
+    await request(app)
+      .post(path + '/publish')
+      .set(auth(token))
+      .expect(200);
+    const mockSnapshot = await MockExamSnapshot.findOne({ mockExamId: mock.body.data.id }).select('+answerKey');
+    assert.equal(
+      mockSnapshot.answerKey.find((entry) => String(entry.questionId) === questions[0].id).explanation.html,
+      explanation.html,
+    );
+    assert.equal((await billingSummary()).exams, 1);
+
+    const { user: student, email, password } = await createUser({ role: ROLES.STUDENT });
+    const studentLogin = await request(app).post(`${prefix}/auth/login`).send({ email, password }).expect(200);
+    const attempt = await ExamAttempt.create({
+      examId: exam.id,
+      studentId: student.id,
+      snapshotVersion: 1,
+      status: 'submitted',
+      startAt: new Date(),
+      serverEndAt: new Date(),
+      shuffleSeed: 'test',
+    });
+    const savedAt = new Date();
+    await writeLiveAnswers(
+      attempt.id,
+      [
+        {
+          questionId: questions[0].id,
+          value: snapshot.answerKey.find((entry) => String(entry.questionId) === questions[0].id)
+            .correctAnswer,
+          savedAt,
+        },
+      ],
+      60,
+    );
+    await writeLiveAnswers(
+      attempt.id,
+      [{ questionId: questions[0].id, value: 'a', savedAt: new Date(savedAt.getTime() - 1000) }],
+      60,
+    );
+    const job = { data: { attemptId: attempt.id } };
+    const foreign = await withOrganisation(new Types.ObjectId(), () => gradingProcessor(job));
+    assert.equal(foreign.reason, 'missing');
+    await redis.del(REDIS_KEYS.examAnswerKey(exam.id, 1));
+    const graded = await gradingProcessor(job);
+    assert.equal(graded.graded, true);
+    assert.equal(graded.score, 4, 'the late-arriving older edit does not change the score');
+    const resultPath = `${prefix}/attempts/${attempt.id}/result`;
+    const studentAuth = auth(studentLogin.body.data.accessToken);
+    await request(app).get(resultPath).set(studentAuth).expect(403);
+    const myResults = () =>
+      request(app).get(`${prefix}/attempts/results/mine`).set(studentAuth).expect(200);
+    const pendingHistory = (await myResults()).body.data;
+    assert.equal(pendingHistory.items[0].score, null);
+    assert.equal(pendingHistory.items[0].isPublished, false);
+    await Result.updateOne({ attemptId: attempt.id }, { $set: { isPublished: true } });
+    const publishedHistory = (await myResults()).body.data;
+    assert.equal(publishedHistory.items[0].score, 4);
+    assert.equal(publishedHistory.items[0].isPublished, true);
+    await Question.updateOne({ _id: questions[0].id }, { $set: { explanation: { text: 'Later edit.' } } });
+    const review = await request(app).get(resultPath).set(studentAuth).expect(200);
+    assert.equal(
+      review.body.data.items.find((item) => item.questionId === questions[0].id).explanation.html,
+      explanation.html,
+    );
+    await User.updateOne({ _id: student.id }, { $set: { status: 'disabled' } });
+    const blocked = await request(app).get(resultPath).set(studentAuth).expect(403);
+    assert.equal(blocked.body.error.code, 'ACCOUNT_DISABLED');
+  });
+
+  it('changes assignments by difference and leaves unchanged ones alone', async () => {
+    const exam = await createDraft();
+    const { user: extra } = await createUser({ role: ROLES.STUDENT, batch: 'BATCH-B' });
+
+    const assign = async (body) =>
+      expectStatus(
+        await request(app)
+          .put(`${prefix}/exams/${exam.id}/assignments`)
+          .set(auth(token))
+          .send(body),
+        200,
+      );
+    const count = () => ExamAssignment.countDocuments({ examId: exam.id });
+
+    await assign({ batches: ['BATCH-A'] });
+    const [original] = await ExamAssignment.find({ examId: exam.id });
+
+    await assign({ batches: ['BATCH-A'], studentIds: [extra.id] });
+    assert.ok(await ExamAssignment.findById(original.id), 'the unchanged batch is the same record');
+    assert.equal(await count(), 2);
+
+    await assign({ batches: [], studentIds: [extra.id] });
+    assert.equal(await ExamAssignment.findById(original.id), null, 'the dropped batch is removed');
+    assert.equal(await count(), 1);
+  });
+
+  it('preserves started scheduled exams when a student is unassigned from a batch', async () => {
+    const exam = await createDraft();
+    await putPaper(exam.id, sectionPaper()).expect(200);
+    await request(app).put(`${prefix}/exams/${exam.id}/assignments`)
+      .set(auth(token)).send({ batches: ['BATCH-A'] }).expect(200);
+    await request(app).post(`${prefix}/exams/${exam.id}/publish`).set(auth(token)).expect(200);
+    await Exam.updateOne({ _id: exam.id }, {
+      $set: { scheduleStart: new Date(Date.now() - HOUR / 4), scheduleEnd: new Date(Date.now() + HOUR * 2) },
+    });
+    const loginAs = async ({ email, password }) => auth((await request(app)
+      .post(`${prefix}/auth/login`).send({ email, password }).expect(200)).body.data.accessToken);
+    const student = await createUser({ role: ROLES.STUDENT });
+    const other = await createUser({ role: ROLES.STUDENT });
+    const studentAuth = await loginAs(student);
+    const otherAuth = await loginAs(other);
+    const admin = await loginAs(await createUser({ role: ROLES.ADMIN }));
+    const start = (headers) => request(app).post(`${prefix}/attempts/${exam.id}/start`).set(headers);
+    const first = (await start(studentAuth).expect(201)).body.data;
+
+    await request(app).put(`${prefix}/batches/students`).query({ name: 'BATCH-A' }).set(admin)
+      .send({ removeStudentIds: [student.user.id, other.user.id] }).expect(200);
+    const mine = await request(app).get(`${prefix}/attempts/mine`).set(studentAuth).expect(200);
+    assert.equal(mine.body.data.items.find((item) => item.id === exam.id)?.attempt?.attemptId, first.id);
+    assert.equal((await start(studentAuth).expect(201)).body.data.id, first.id);
+    await start(otherAuth).expect(403);
+  });
+
+  it('removes old orphaned uploads while preserving images on questions and snapshots', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'exam-question-images-'));
+    try {
+      const folder = join(directory, fixtureId, 'unsorted');
+      await mkdir(folder, { recursive: true });
+      const ids = ['a', 'b', 'c', 'd'].map((letter) => letter.repeat(24));
+      const [orphan, recent, recycled, snapshotOnly] = ids.map((id) => `${id}-image.png`);
+      for (const file of [orphan, recent, recycled, snapshotOnly]) {
+        await writeFile(join(folder, file), '');
+        if (file === recent) continue;
+        const old = new Date(Date.now() - 8 * 24 * HOUR);
+        await utimes(join(folder, file), old, old);
+      }
+      const reference = (file, index) => ({
+        fileId: ids[index],
+        url: `https://example.test/${file}`,
+      });
+      await Question.updateOne({ _id: questions[0].id }, {
+        $set: { explanation: { media: [reference(snapshotOnly, 3)] } },
+      });
+      const exam = await createDraft();
+      await putPaper(exam.id, sectionPaper()).expect(200);
+      await request(app).put(`${prefix}/exams/${exam.id}/assignments`)
+        .set(auth(token)).send({ batches: ['BATCH-A'] }).expect(200);
+      await request(app).post(`${prefix}/exams/${exam.id}/publish`).set(auth(token)).expect(200);
+      await Question.updateOne({ _id: questions[0].id }, {
+        $set: { deletedAt: new Date(), explanation: { media: [reference(recycled, 2)] } },
+      });
+      assert.equal(await cleanOrphanedQuestionImages(directory), 1);
+      assert.deepEqual((await readdir(folder)).sort(), [recent, recycled, snapshotOnly].sort());
+    } finally {
+      // All files are owned by this test and the folder is created by mkdtemp.
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('records concurrent integrity strikes in order and submits on the third strike', async () => {
+    const exam = await createDraft();
+    const { user, email, password } = await createUser({ role: ROLES.STUDENT });
+    const login = await request(app).post(`${prefix}/auth/login`).send({ email, password }).expect(200);
+    const attempt = await ExamAttempt.create({
+      examId: exam.id,
+      studentId: user.id,
+      snapshotVersion: 1,
+      status: 'in_progress',
+      startAt: new Date(),
+      serverEndAt: new Date(Date.now() + HOUR),
+      shuffleSeed: 'integrity',
+    });
+    const warnings = `${prefix}/attempts/${attempt.id}/integrity-warnings`;
+    const responses = await Promise.all(Array.from({ length: 4 }, () =>
+      request(app).post(warnings).set(auth(login.body.data.accessToken))
+        .send({ type: 'fullscreen_exit' }).expect(200),
+    ));
+    assert.equal(responses.filter((response) => response.body.data.shouldSubmit).length, 1);
+    const stored = await ExamAttempt.findById(attempt.id);
+    assert.deepEqual(stored.integrityLogs.map((entry) => entry.warningNumber), [1, 2, 3]);
+    assert.equal(stored.status, 'submitted');
+  });
+
+  it('publishes again after an interrupted publish left a snapshot behind', async () => {
+    const exam = await createDraft();
+    await putPaper(exam.id, sectionPaper()).expect(200);
+    await request(app)
+      .put(`${prefix}/exams/${exam.id}/assignments`)
+      .set(auth(token))
+      .send({ batches: ['BATCH-A'] })
+      .expect(200);
+    await request(app).post(`${prefix}/exams/${exam.id}/publish`).set(auth(token)).expect(200);
+    await request(app).post(`${prefix}/exams/${exam.id}/unpublish`).set(auth(token)).expect(200);
+
+    // Version 1 is stored, but the exam never recorded it, as if a publish died half way.
+    await Exam.updateOne({ _id: exam.id }, { $set: { snapshotVersion: 0 } });
+
+    const republished = expectStatus(
+      await request(app).post(`${prefix}/exams/${exam.id}/publish`).set(auth(token)),
+      200,
+    );
+    assert.equal(republished.body.data.snapshotVersion, 2, 'skips the version already taken');
+  });
+
+  it('summarises exams by stage and lists only published exams that have not ended', async () => {
+    await createDraft();
+    const published = await createDraft({ title: 'Ready to run' });
+    await putPaper(published.id, sectionPaper()).expect(200);
+    await request(app)
+      .put(`${prefix}/exams/${published.id}/assignments`)
+      .set(auth(token))
+      .send({ batches: ['BATCH-A'] })
+      .expect(200);
+    await request(app).post(`${prefix}/exams/${published.id}/publish`).set(auth(token)).expect(200);
+
+    const summary = expectStatus(
+      await request(app).get(`${prefix}/exams/summary`).set(auth(token)),
+      200,
+    ).body.data;
+
+    assert.equal(summary.counts.draft, 1);
+    assert.equal(summary.counts.published, 1);
+    assert.equal(summary.counts.archived, 0);
+    assert.deepEqual(
+      summary.upcoming.map((exam) => exam.title),
+      ['Ready to run'],
+    );
+    assert.equal(summary.upcoming[0].assignmentCount, 1, 'one batch assigned');
+  });
+
+  it('refuses to publish while a section is empty', async () => {
+    const exam = await createDraft();
+    await putPaper(exam.id, {
+      markingScheme: 'section',
+      sections: [
+        { title: 'A', marksPerQuestion: 1, questions: [{ questionId: questions[0].id }] },
+        { title: 'Empty', marksPerQuestion: 1, questions: [] },
+      ],
+    }).expect(200);
+
+    const response = await request(app)
+      .post(`${prefix}/exams/${exam.id}/publish`)
+      .set(auth(token))
+      .expect(400);
+    assert.equal(response.body.error.code, 'EXAM_NOT_READY');
+    assert.ok(response.body.error.details.some((check) => check.code === 'NO_EMPTY_SECTIONS'));
+  });
+
+  it('lists exams with counts but without the paper', async () => {
+    const exam = await createDraft();
+    await putPaper(exam.id, sectionPaper()).expect(200);
+
+    const list = expectStatus(await request(app).get(`${prefix}/exams`).set(auth(token)), 200);
+    assert.equal(list.body.data[0].questionCount, 3);
+    assert.equal(list.body.data[0].sectionCount, 2);
+    assert.equal(list.body.data[0].questions, undefined);
+    assert.equal(list.body.data[0].sections, undefined);
+  });
+
+  it('keeps teachers out of the exam builder', async () => {
+    const { email, password } = await createUser({ role: ROLES.TEACHER });
+    const teacher = await request(app).post(`${prefix}/auth/login`).send({ email, password });
+
+    await request(app).get(`${prefix}/exams`).set(auth(teacher.body.data.accessToken)).expect(403);
+  });
+});

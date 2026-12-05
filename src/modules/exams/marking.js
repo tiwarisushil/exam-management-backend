@@ -1,0 +1,102 @@
+import { MARKING_SCHEMES } from '#config/constants.js';
+import { ApiError } from '#utils/api-error.js';
+
+/**
+ * The one place that decides a question's marks inside a paper. Grading,
+ * snapshots and totals all go through `resolveMarks`, so the two schemes can
+ * never be mixed within a paper.
+ */
+export function resolveMarks(scheme, section, entry) {
+  if (scheme === MARKING_SCHEMES.QUESTION) {
+    return { marks: entry.marks ?? 0, negativeMarks: entry.negativeMarks ?? 0 };
+  }
+  return {
+    marks: section?.marksPerQuestion ?? 0,
+    negativeMarks: section?.negativeMarksPerQuestion ?? 0,
+  };
+}
+
+/**
+ * Validates a paper payload against its scheme and returns the values to
+ * store. Values that belong to the other scheme are dropped rather than kept
+ * dormant, so switching schemes later cannot resurrect stale numbers.
+ */
+export function normalizePaperMarking({ markingScheme, sections }) {
+  const issues = [];
+  const bySection = markingScheme === MARKING_SCHEMES.SECTION;
+
+  const normalized = sections.map((section, sectionIndex) => {
+    const base = {
+      ...(section.id ? { id: section.id } : {}),
+      title: section.title,
+      instructions: section.instructions,
+    };
+
+    if (bySection) {
+      const marks = section.marksPerQuestion;
+      const negative = section.negativeMarksPerQuestion ?? 0;
+
+      if (marks === undefined || marks === null) {
+        issues.push({
+          field: `sections.${sectionIndex}.marksPerQuestion`,
+          message: 'Set marks per question',
+        });
+      } else if (negative > marks) {
+        issues.push({
+          field: `sections.${sectionIndex}.negativeMarksPerQuestion`,
+          message: `Cannot exceed the ${marks} marks awarded`,
+        });
+      }
+
+      return {
+        ...base,
+        marksPerQuestion: marks ?? 0,
+        negativeMarksPerQuestion: negative,
+        questions: section.questions.map(({ questionId, source }) => ({ questionId, ...(source ? { source } : {}) })),
+      };
+    }
+
+    return {
+      ...base,
+      questions: section.questions.map((entry, questionIndex) => {
+        const field = `sections.${sectionIndex}.questions.${questionIndex}`;
+        const negative = entry.negativeMarks ?? 0;
+
+        if (entry.marks === undefined || entry.marks === null) {
+          issues.push({ field: `${field}.marks`, message: 'Set marks for this question' });
+        } else if (negative > entry.marks) {
+          issues.push({
+            field: `${field}.negativeMarks`,
+            message: `Cannot exceed the ${entry.marks} marks awarded`,
+          });
+        }
+
+        return {
+          questionId: entry.questionId,
+          ...(entry.source ? { source: entry.source } : {}),
+          marks: entry.marks ?? 0,
+          negativeMarks: negative,
+        };
+      }),
+    };
+  });
+
+  if (issues.length > 0) {
+    throw ApiError.unprocessable('Some marks are missing or invalid', {
+      code: 'INVALID_MARKING',
+      details: issues,
+    });
+  }
+
+  return normalized;
+}
+
+/** Sum of the marks every question in the paper can earn. */
+export function totalMarksOf(scheme, sections, questions) {
+  const sectionById = new Map(sections.map((section) => [String(section._id), section]));
+  return questions.reduce(
+    (sum, entry) =>
+      sum + resolveMarks(scheme, sectionById.get(String(entry.sectionId)), entry).marks,
+    0,
+  );
+}

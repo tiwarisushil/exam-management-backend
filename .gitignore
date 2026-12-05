@@ -1,0 +1,19 @@
+node_modules/
+coverage/
+logs/
+*.log
+# Images stored by the local media driver (development only)
+uploads/
+npm-debug.log*
+
+.env
+.env.*
+!.env.example
+!.env.test.example
+!.env.local-demo
+
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/settings.json

@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import SwaggerParser from '@apidevtools/swagger-parser';
+import request from 'supertest';
+
+import { config } from '#config/index.js';
+import { buildOpenApiDocument } from '#docs/openapi.js';
+import { app, root as prefix } from './helpers/test-env.js';
+
+const document = buildOpenApiDocument();
+
+/** Every documented operation as `METHOD /path`, OpenAPI style. */
+function documentedOperations() {
+  const operations = [];
+
+  for (const [path, item] of Object.entries(document.paths)) {
+    for (const method of Object.keys(item)) {
+      operations.push(`${method.toUpperCase()} ${path}`);
+    }
+  }
+  return operations.sort();
+}
+
+/** Every route actually registered on the Express app, in the same notation. */
+function registeredOperations() {
+  const operations = [];
+
+  const walk = (stack, mount) => {
+    for (const layer of stack) {
+      const raw = typeof layer.rawPath === 'string' && layer.rawPath !== '/' ? layer.rawPath : '';
+
+      if (layer.route) {
+        const path = normalize(`${mount}${layer.route.path}`);
+        for (const method of Object.keys(layer.route.methods)) {
+          if (method !== '_all') operations.push(`${method.toUpperCase()} ${path}`);
+        }
+      } else if (layer.handle?.stack) {
+        walk(layer.handle.stack, `${mount}${raw}`);
+      }
+    }
+  };
+
+  walk(app.router.stack, '');
+
+  return operations.filter((operation) => !operation.includes(`${config.docs.path}/`)).sort();
+}
+
+function normalize(path) {
+  return path
+    .replace(prefix, '')
+    .replace(/:([A-Za-z0-9_]+)/g, '{$1}')
+    .replace(/\/$/, '');
+}
+
+function collectRefs(node, found = []) {
+  if (Array.isArray(node)) {
+    for (const item of node) collectRefs(item, found);
+  } else if (node && typeof node === 'object') {
+    for (const [key, value] of Object.entries(node)) {
+      if (key === '$ref' && typeof value === 'string') found.push(value);
+      else collectRefs(value, found);
+    }
+  }
+  return found;
+}
+
+describe('openapi document', () => {
+  it('declares the expected top-level shape', () => {
+    assert.equal(document.openapi, '3.0.3');
+    assert.ok(document.info.title);
+    assert.ok(document.info.version);
+    assert.deepEqual(document.security, [{ bearerAuth: [] }]);
+    assert.ok(document.components.securitySchemes.bearerAuth);
+    assert.ok(document.components.securitySchemes.refreshCookie);
+  });
+
+  it('documents exactly the routes the app registers', () => {
+    assert.deepEqual(documentedOperations(), registeredOperations());
+  });
+
+  it('gives every operation a tag, a summary and a success response', () => {
+    for (const [path, item] of Object.entries(document.paths)) {
+      for (const [method, operation] of Object.entries(item)) {
+        const label = `${method.toUpperCase()} ${path}`;
+
+        assert.ok(operation.summary, `${label} needs a summary`);
+        assert.ok(operation.tags?.length, `${label} needs a tag`);
+
+        const declaredTags = new Set(document.tags.map((tag) => tag.name));
+        for (const tag of operation.tags) {
+          assert.ok(declaredTags.has(tag), `${label} uses undeclared tag ${tag}`);
+        }
+
+        const codes = Object.keys(operation.responses ?? {});
+        assert.ok(
+          codes.some((code) => code.startsWith('2')),
+          `${label} needs a 2xx response`,
+        );
+      }
+    }
+  });
+
+  it('resolves every internal $ref', () => {
+    for (const reference of collectRefs(document)) {
+      const [, , section, name] = reference.split('/');
+
+      assert.ok(reference.startsWith('#/components/'), `unexpected ref ${reference}`);
+      assert.ok(document.components[section]?.[name], `ref ${reference} has no matching component`);
+    }
+  });
+
+  it('derives request bodies from the Zod validation schemas', () => {
+    const login = document.paths['/orgs/{slug}/auth/login'].post.requestBody.content['application/json'];
+
+    assert.deepEqual(login.schema.required, ['email', 'password']);
+    assert.equal(login.schema.properties.email.format, 'email');
+
+    const list = document.paths['/orgs/{slug}/users'].get.parameters;
+    const page = list.find((parameter) => parameter.name === 'page');
+
+    assert.equal(page.in, 'query');
+    assert.equal(page.schema.type, 'integer');
+    assert.equal(page.schema.default, 1);
+  });
+
+  it('marks public operations as unauthenticated and the rest as bearer-protected', () => {
+    assert.deepEqual(document.paths['/orgs/{slug}/auth/login'].post.security, []);
+    assert.deepEqual(document.paths['/health/live'].get.security, []);
+    assert.deepEqual(document.paths['/orgs/{slug}/auth/refresh'].post.security, [{ refreshCookie: [] }]);
+    assert.equal(document.paths['/orgs/{slug}/users'].get.security, undefined, 'inherits document security');
+  });
+
+  it('passes OpenAPI 3.0 validation', async () => {
+    // validate() dereferences in place, so it gets a copy.
+    const validated = await SwaggerParser.validate(structuredClone(document));
+    assert.ok(Object.keys(validated.paths).length > 0);
+  });
+
+  it('serves the spec and the Swagger UI entry point', async () => {
+    const spec = await request(app).get(`${prefix}${config.docs.path}/openapi.json`).expect(200);
+    assert.equal(spec.body.openapi, '3.0.3');
+    assert.ok(spec.body.paths['/orgs/{slug}/auth/login']);
+
+    const ui = await request(app)
+      .get(`${prefix}${config.docs.path}/`)
+      .expect(200)
+      .expect('content-type', /html/);
+
+    assert.match(ui.text, /swagger-ui/i);
+  });
+});
