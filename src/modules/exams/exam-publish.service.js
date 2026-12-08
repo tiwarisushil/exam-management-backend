@@ -4,9 +4,18 @@ import { EXAM_STATUS, REDIS_KEYS } from '#config/constants.js';
 import { getRedis } from '#loaders/redis.js';
 import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
 import { getExam, getPublishReadiness } from '#modules/exams/exam-detail.service.js';
-import { paperQuestions, loadExam } from '#modules/exams/exam-rules.js';
+import {
+  assertPaperMatchesBoard,
+  selectedBoardIds,
+  paperQuestions,
+  loadExam,
+} from '#modules/exams/exam-rules.js';
 import { assertPaperUnchanged } from '#modules/exams/paper-questions.service.js';
 import { resolveMarks } from '#modules/exams/marking.js';
+import {
+  loadQuestionSubjectSnapshots,
+  questionSubjectSnapshot,
+} from '#modules/exams/paper-questions.service.js';
 import { ApiError } from '#utils/api-error.js';
 import { createLogger } from '#utils/logger.js';
 
@@ -31,7 +40,8 @@ export async function publishExam(id, user) {
     throw ApiError.conflict('Only draft exams can be published', { code: 'EXAM_NOT_DRAFT' });
   }
 
-  const readiness = await getPublishReadiness(exam);
+  const questions = await paperQuestions(exam, { answers: true });
+  const readiness = await getPublishReadiness(exam, questions);
   if (!readiness.ready) {
     throw ApiError.badRequest('The exam is not ready to publish', {
       code: 'EXAM_NOT_READY',
@@ -39,12 +49,8 @@ export async function publishExam(id, user) {
     });
   }
 
-  const questions = await paperQuestions(exam, { answers: true });
-  if (questions.length !== exam.questions.length || questions.some((question) => !question.isActive)) {
-    throw ApiError.conflict('The questions changed while the paper was being published.', {
-      code: 'PAPER_CHANGED',
-    });
-  }
+  await assertPaperMatchesBoard(questions, selectedBoardIds(exam));
+  const subjectSnapshots = await loadQuestionSubjectSnapshots(questions);
   const byId = new Map(questions.map((question) => [String(question._id), question]));
   const sectionById = new Map(exam.sections.map((section) => [section.id, section]));
 
@@ -70,9 +76,11 @@ export async function publishExam(id, user) {
       exam.markingScheme,
       sectionById.get(String(entry.sectionId)),
       entry,
+      exam,
     );
     return {
       questionId: question._id,
+      ...questionSubjectSnapshot(question, subjectSnapshots),
       sectionId: entry.sectionId,
       order,
       type: question.type,

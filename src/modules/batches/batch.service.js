@@ -1,5 +1,6 @@
 import { ROLES } from '#config/constants.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
+import { assertClassesUsable } from '#modules/classes/class.service.js';
 import { legacyClassesByBatch } from '#modules/classes/student-placement.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
@@ -7,7 +8,7 @@ import { User, USER_STATUS } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
 import { transaction } from '#utils/transaction.js';
 
-import { classCodesForBatchNames, reserveCustomBatches } from './batch-catalog.js';
+import { assertBatchAudience, classCodesForBatchNames, reserveCustomBatches } from './batch-catalog.js';
 import { Batch } from './batch.model.js';
 
 const includeDeleted = { includeDeleted: true };
@@ -16,7 +17,7 @@ const mockBatch = (name) => ({ 'organisationAudience.batches': name });
 
 export async function listBatches() {
   const [saved, members, exams, mocks, classes] = await Promise.all([
-    Batch.distinct('name'),
+    Batch.find().select('name classIds').lean(),
     User.aggregate([
       { $match: { role: ROLES.STUDENT, batch: { $type: 'string', $ne: '' } } },
       {
@@ -33,13 +34,15 @@ export async function listBatches() {
   ]);
   const classCodes = new Set(classes);
   const byBatch = new Map(members.map((row) => [row._id, row]));
-  const names = new Set([...saved, ...byBatch.keys(), ...exams, ...mocks]);
+  const audiences = new Map(saved.map(({ name, classIds }) => [name, classIds ?? []]));
+  const names = new Set([...audiences.keys(), ...byBatch.keys(), ...exams, ...mocks]);
 
   return [...names]
     .filter((name) => typeof name === 'string' && name && !classCodes.has(name))
     .sort((left, right) => left.localeCompare(right))
     .map((name) => ({
       name,
+      ...(audiences.get(name)?.length && { classIds: audiences.get(name) }),
       studentCount: byBatch.get(name)?.studentCount ?? 0,
       activeStudentCount: byBatch.get(name)?.activeStudentCount ?? 0,
     }));
@@ -82,20 +85,28 @@ function mapDuplicateName(error) {
   throw error;
 }
 
-export async function createBatch(name) {
+export async function createBatch(name, classIds) {
   try {
     await assertNewName(name);
-    await Batch.create({ name });
-    return { name, studentCount: 0, activeStudentCount: 0 };
+    const audience = await assertClassesUsable(classIds);
+    await Batch.create({ name, classIds: audience });
+    return { name, ...(audience.length && { classIds: audience }), studentCount: 0, activeStudentCount: 0 };
   } catch (error) {
     mapDuplicateName(error);
   }
 }
 
-export async function renameBatch(currentName, name) {
+export async function renameBatch(currentName, name, classIds) {
   try {
     return await transaction(async () => {
       await lockExistingBatch(currentName);
+      if (classIds !== undefined) {
+        const allowed = await assertClassesUsable(classIds);
+        if (allowed.length && await User.exists({ ...studentBatch(currentName), classes: { $nin: allowed } }).setOptions(includeDeleted)) {
+          throw ApiError.conflict('The selected Class/Course entries must include at least one class for every student already in this batch.', { code: 'BATCH_CLASS_MISMATCH' });
+        }
+        await Batch.updateOne({ name: currentName }, { $set: { classIds: allowed } });
+      }
       if (currentName === name) return { name };
       await assertNewName(name);
 
@@ -119,15 +130,15 @@ export async function renameBatch(currentName, name) {
 export async function deleteBatch(name) {
   await transaction(async () => {
     await lockExistingBatch(name);
-    const students = await User.countDocuments(studentBatch(name)).setOptions(includeDeleted);
     const exams = await ExamAssignment.countDocuments({ batch: name });
     const mocks = await MockExam.countDocuments(mockBatch(name)).setOptions(includeDeleted);
-    if (students || exams || mocks) {
+    if (exams || mocks) {
       throw ApiError.conflict(
-        'Unassign or move the students and remove this batch from any exam or mock audiences before deleting it.',
-        { code: 'BATCH_IN_USE', details: { students, exams, mocks } },
+        'Remove this batch from its exam assignments or mock audiences before deleting it.',
+        { code: 'BATCH_IN_USE', details: { exams, mocks } },
       );
     }
+    await User.updateMany(studentBatch(name), { $unset: { batch: 1 } }).setOptions(includeDeleted);
     await Batch.deleteOne({ name });
   });
 }
@@ -140,7 +151,7 @@ export async function updateBatchStudents(name, { studentIds = [], removeStudent
     await assertCustomName(name);
     if (!(await batchExists(name))) throw ApiError.notFound('Batch not found');
     const filter = { _id: { $in: ids }, role: ROLES.STUDENT, deletedAt: null };
-    const students = await User.find(filter).select('batch').lean();
+    const students = await User.find(filter).select('batch classes').lean();
     if (students.length !== ids.length) {
       throw ApiError.badRequest('Select students from this organisation', {
         code: 'INVALID_BATCH_STUDENTS',
@@ -153,6 +164,10 @@ export async function updateBatchStudents(name, { studentIds = [], removeStudent
     await reserveCustomBatches([name, ...toAssign.map((student) => student.batch)]);
 
     const legacyClasses = await legacyClassesByBatch(toAssign.map((student) => student.batch));
+    await assertBatchAudience(name, toAssign.map((student) => [
+      ...(student.classes ?? []),
+      legacyClasses.get(student.batch)?._id,
+    ]));
     for (const [code, item] of legacyClasses) {
       await User.updateMany(
         {

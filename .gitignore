@@ -11,6 +11,7 @@ npm-debug.log*
 !.env.example
 !.env.test.example
 !.env.local-demo
+!.env.large-demo
 
 .DS_Store
 Thumbs.db

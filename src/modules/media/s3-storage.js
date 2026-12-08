@@ -1,20 +1,24 @@
 import { organisationId } from '#modules/organisations/context.js';
 import { randomBytes } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import express from 'express';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 import { config } from '#config/index.js';
 import { ApiError } from '#utils/api-error.js';
 
 const { media } = config;
+const s3 = media.driver === 's3' ? new S3Client({ region: media.region }) : null;
 
-/**
- * Development storage: images on this server's disk under backend/uploads.
- * Single-server only (planning-and-docs/08 rules out local disk with several
- * API replicas), so config refuses this driver in production.
- */
+async function storeImage(prefix, folder, name, buffer, type) {
+  if (!s3) throw new ApiError(503, 'Configure S3 media storage before uploading');
+  await s3.send(new PutObjectCommand({
+    Bucket: media.bucket, Key: ['exam-media', prefix, folder, name].join('/'),
+    Body: buffer, ContentType: type,
+  }));
+}
 
 /** Magic-byte sniffing: the declared Content-Type alone is never trusted. */
 const SIGNATURES = [
@@ -38,19 +42,17 @@ export function detectImageType(buffer) {
   return SIGNATURES.find((signature) => buffer.length >= 12 && signature.test(buffer)) ?? null;
 }
 
-export async function saveLocalLogo(buffer, owner) {
+export async function saveLogo(buffer, owner) {
   const detected = Buffer.isBuffer(buffer) && detectImageType(buffer);
   if (!detected) throw ApiError.badRequest('Choose a PNG, JPEG, WebP or GIF logo');
 
-  const name = `${randomBytes(12).toString('hex')}.${detected.ext}`;
-  const directory = path.join(media.logos.directory, owner);
-  await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, name), buffer, { flag: 'wx' });
+  const name = `s3-${randomBytes(12).toString('hex')}.${detected.ext}`;
+  await storeImage('logos', owner, name, buffer, detected.type);
   return { url: `${media.logos.urlEndpoint}/${owner}/${name}` };
 }
 
-/** Saves an uploaded image and returns the same reference shape as ImageKit. */
-export async function saveLocalImage(buffer, { subjectId, fileName }) {
+/** Saves an uploaded image and returns the same reference shape as S3. */
+export async function saveImage(buffer, { subjectId, fileName }) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw ApiError.badRequest('Send the image as the request body', { code: 'EMPTY_UPLOAD' });
   }
@@ -65,11 +67,9 @@ export async function saveLocalImage(buffer, { subjectId, fileName }) {
   const folder = organisationId() + '/' + (subjectId ?? 'unsorted');
   const id = randomBytes(12).toString('hex');
   const base = slug(fileName) || 'image';
-  const name = `${id}-${base}.${detected.ext}`;
+  const name = `s3-${id}-${base}.${detected.ext}`;
 
-  const directory = path.join(media.localDir, folder);
-  await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, name), buffer, { flag: 'wx' });
+  await storeImage('questions', folder, name, buffer, detected.type);
 
   const filePath = `/${folder}/${name}`;
   return {
@@ -82,30 +82,26 @@ export async function saveLocalImage(buffer, { subjectId, fileName }) {
 
 /**
  * Public, read-only file serving. Image tags cannot send a bearer token, so
- * like ImageKit URLs these are unauthenticated; names carry 96 random bits.
+ * like S3 URLs these are unauthenticated; names carry 96 random bits.
  * Headers stop a file from ever being interpreted as anything but an image.
  */
-export function localFilesRouter(directory = media.localDir) {
+export function mediaFiles(prefix) {
   const router = express.Router();
 
-  router.use(
-    express.static(directory, {
-      index: false,
-      dotfiles: 'deny',
-      fallthrough: false,
-      immutable: true,
-      maxAge: '30d',
-      setHeaders(res, filePath) {
-        const ext = path.extname(filePath).slice(1).toLowerCase();
-        const signature = SIGNATURES.find((entry) => entry.ext === ext);
-        if (signature) res.setHeader('Content-Type', signature.type);
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-      },
-    }),
-  );
-
+  if (s3) {
+    const logos = prefix === 'logos';
+    const pattern = logos
+      ? /^\/(?:platform|[a-f0-9]{24})\/s3-[a-f0-9]{24}\.(?:jpg|png|gif|webp)$/
+      : /^\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\/s3-[a-f0-9]{24}-[a-z0-9-]+\.(?:jpg|png|gif|webp)$/;
+    router.get(pattern, async (req, res) => {
+      const command = new GetObjectCommand({
+        Bucket: media.bucket,
+        Key: 'exam-media/' + (logos ? 'logos' : 'questions') + req.path,
+      });
+      const url = await getSignedUrl(s3, command, { expiresIn: 300 });
+      res.set('Cache-Control', 'no-store').redirect(url);
+    });
+  }
   return router;
 }
 

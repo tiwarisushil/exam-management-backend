@@ -61,6 +61,7 @@ export const APPLICATION_STATUS = Object.freeze({
  *  question -> each question in the paper carries its own marks / negative marks
  */
 export const MARKING_SCHEMES = Object.freeze({
+  PAPER: 'paper',
   SECTION: 'section',
   QUESTION: 'question',
 });

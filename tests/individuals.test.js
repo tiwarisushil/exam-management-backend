@@ -10,7 +10,7 @@ import request from 'supertest';
 import { ROLES } from '#config/constants.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
 import { recoverAttempts } from '#jobs/attempt-recovery.js';
-import { cleanOrphanedQuestionImages } from '#jobs/local-media-cleanup.js';
+import { cleanOrphanedQuestionImages } from './helpers/legacy-media-cleanup.js';
 import { gradingProcessor } from '#jobs/processors/grading.processor.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
 import { writeLiveAnswers } from '#modules/attempts/attempt-redis.js';
@@ -376,18 +376,15 @@ describe('Individual learning and the Global bank', () => {
   });
 
   it('isolates signup, reset, sessions and plans, and pins open attempts after plan removal', async () => {
-    const batch = data(
-      await request(app)
-        .post(learning + '/academic-options')
-        .set(superAdmin)
-        .send({ kind: 'batch', name: 'Batch one' })
-        .expect(status(201)),
-    );
+    await request(app)
+      .get(learning + '/academic-options')
+      .set(superAdmin)
+      .expect(status(404));
     const course = data(
       await request(app)
-        .post(learning + '/academic-options')
+        .post(learning + '/classes')
         .set(superAdmin)
-        .send({ kind: 'course', name: 'Course one' })
+        .send({ code: 'NEET-2027', name: 'NEET 2027' })
         .expect(status(201)),
     );
     const plan = data(
@@ -397,8 +394,19 @@ describe('Individual learning and the Global bank', () => {
         .send({ name: 'Individual Plus' })
         .expect(status(201)),
     );
-    const { token, session } = await signup('individual@exam.test', { batchId: batch._id });
+    const { token, session } = await signup('individual@exam.test', { classId: course.id });
+    await request(app)
+      .patch(individual + '/academic-profile')
+      .set(token)
+      .send({ batchId: course.id })
+      .expect(status(422));
     const other = await signup('other@exam.test');
+    const curriculum = data(
+      await request(app)
+        .get(individual + '/curriculum')
+        .expect(status(200)),
+    );
+    assert.deepEqual(Object.keys(curriculum).sort(), ['boards', 'classes']);
     await request(app)
       .get(prefix + '/profile')
       .set(token)
@@ -446,7 +454,7 @@ describe('Individual learning and the Global bank', () => {
       .patch(mockPath + '/metadata')
       .set(superAdmin)
       .send({
-        eligibility: { batchIds: [batch._id], courseIds: [course._id] },
+        eligibility: { classIds: [course.id] },
         planIds: [plan._id],
         price: { amountMinor: 12900, currency: 'INR' },
       })
@@ -626,6 +634,9 @@ describe('Individual learning and the Global bank', () => {
     const regular = await ExamSnapshot.findOne({ examId: exam.id }).select('+answerKey');
     const practice = await MockExamSnapshot.findOne({ mockExamId: mock.id }).select('+answerKey');
     assert.match(regular.paper[1].stem, /Original Global question/);
+    assert.equal(regular.paper[1].subjectId.toString(), subject.id);
+    assert.equal(regular.paper[1].subjectName, subject.name);
+    assert.equal(regular.paper[1].subjectCode, subject.code);
     assert.equal(
       regular.answerKey.find(
         (entry) => String(entry.questionId) === String(regular.paper[1].questionId),
@@ -633,6 +644,9 @@ describe('Individual learning and the Global bank', () => {
       'a',
     );
     assert.match(practice.paper[1].stem, /Edited Global question/);
+    assert.equal(practice.paper[1].subjectId.toString(), subject.id);
+    assert.equal(practice.paper[1].subjectName, subject.name);
+    assert.equal(practice.paper[1].subjectCode, subject.code);
     assert.equal(
       practice.answerKey.find(
         (entry) => String(entry.questionId) === String(practice.paper[1].questionId),
@@ -717,7 +731,14 @@ describe('Individual learning and the Global bank', () => {
       );
     assert.deepEqual(await myResults(token), {
       items: [],
-      summary: { total: 0, averagePercent: 0, bestPercent: 0, exams: 0, mocks: 0 },
+      summary: {
+        total: 0,
+        averagePercent: 0,
+        bestPercent: 0,
+        exams: 0,
+        mocks: 0,
+        subjectPerformance: [],
+      },
     });
     const contrastingTopic = data(
       await request(app)
@@ -776,6 +797,16 @@ describe('Individual learning and the Global bank', () => {
     );
     const mockId = data(batch[0]).id;
     assert.equal(data(batch[1]).id, mockId);
+    const previewPath = `${individual}/practice/${mockId}/paper`;
+    const blockedPreview = await request(app).get(previewPath).set(token).expect(status(409));
+    assert.equal(blockedPreview.body.error.code, 'PRACTICE_NOT_ATTEMPTED');
+    await request(app).get(previewPath).set(other.token).expect(status(404));
+    const papers = data(
+      await request(app).get(`${individual}/attempts/mine`).set(token).expect(status(200)),
+    );
+    const privateMock = (items) => items.find((item) => item.id === mockId);
+    assert.equal(privateMock(papers.items).canPreview, false);
+    assert.equal(privateMock(papers.items).attempt, null);
     await request(app)
       .post(individual + '/practice')
       .set(token)
@@ -828,6 +859,14 @@ describe('Individual learning and the Global bank', () => {
     assert.equal(pendingHistory.items[0].attemptId, attempt.id);
     assert.equal(pendingHistory.items[0].status, 'in_progress');
     assert.equal(pendingHistory.items[0].score, null);
+    assert.equal(
+      privateMock(
+        data(await request(app).get(`${individual}/attempts/mine`).set(token).expect(status(200)))
+          .items,
+      ).canPreview,
+      false,
+    );
+    await request(app).get(previewPath).set(token).expect(status(409));
     const json = data(
       await request(app)
         .get(attemptUrl + '/paper')
@@ -867,6 +906,18 @@ describe('Individual learning and the Global bank', () => {
     assert.equal(history.items[0].status, 'graded');
     assert.equal(history.items[0].isPublished, true);
     assert.equal(history.items[0].score, 1);
+    assert.equal(
+      privateMock(
+        data(await request(app).get(`${individual}/attempts/mine`).set(token).expect(status(200)))
+          .items,
+      ).canPreview,
+      true,
+    );
+    const preview = data(await request(app).get(previewPath).set(token).expect(status(200)));
+    assert.equal(preview.questions.length, 1);
+    assert.equal(String(preview.questions[0].questionId), question.id);
+    assert.equal(preview.answerKey, undefined);
+    assert.equal(preview.questions[0].correctAnswer, undefined);
     assert.deepEqual(history.summary, {
       total: 1,
       averagePercent: 100,

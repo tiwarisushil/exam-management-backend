@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { detectImageType } from '#modules/media/local-storage.js';
+import { detectImageType } from '#modules/media/s3-storage.js';
 import { sanitizeRichText, toPlainText } from '#utils/rich-text.js';
 
 const clean = (html, options) => sanitizeRichText(html, options).html;

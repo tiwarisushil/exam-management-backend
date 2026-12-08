@@ -2,12 +2,18 @@ import { Types } from 'mongoose';
 import { z } from 'zod';
 
 import { EXAM_STATUS } from '#config/constants.js';
-import { PAPER_QUESTION_FIELDS } from '#modules/exams/paper-questions.service.js';
+import {
+  loadQuestionSubjectSnapshots,
+  PAPER_QUESTION_FIELDS,
+} from '#modules/exams/paper-questions.service.js';
+import { assertSubjectQuestionTargets } from '#modules/exams/subject-question-targets.js';
 import { validatePracticeTopics } from '#modules/individuals/individual-curriculum.js';
 import { MockExamEnrolment } from '#modules/mock-exams/mock-exam-enrolment.model.js';
 import { buildMockSnapshot } from '#modules/mock-exams/mock-exam-publish.service.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
+import { ATTEMPT_STATUS } from '#config/constants.js';
+import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
 import { PlatformQuestion } from '#modules/questions/question.model.js';
 import { ApiError } from '#utils/api-error.js';
 import { transaction } from '#utils/transaction.js';
@@ -18,16 +24,63 @@ export const practiceSchema = z.object({
   topicIds: z.array(objectIdSchema).min(1).max(100),
   difficulty: z.enum(['easy', 'medium', 'hard']),
   count: z.number().int().min(1).max(100),
+  subjectQuestionTargets: z
+    .array(
+      z.object({
+        subjectId: objectIdSchema,
+        count: z.number().int().min(1).max(100),
+      }),
+    )
+    .min(1)
+    .max(100)
+    .optional(),
   durationMinutes: z.number().int().min(1).max(600),
 });
 
+export async function previewPractice(id, ownerId) {
+  const mock = await MockExam.findOne({ _id: id, ownerId, status: EXAM_STATUS.PUBLISHED })
+    .select('title durationMinutes snapshotVersion')
+    .lean();
+  if (!mock) throw ApiError.notFound('Practice paper not found');
+  const completedAttempt = await ExamAttempt.exists({
+    mockExamId: mock._id,
+    studentId: ownerId,
+    status: { $in: [ATTEMPT_STATUS.SUBMITTED, ATTEMPT_STATUS.GRADED] },
+  });
+  if (!completedAttempt) {
+    throw ApiError.conflict('Submit your first attempt before viewing this paper', {
+      code: 'PRACTICE_NOT_ATTEMPTED',
+    });
+  }
+  const snapshot = await MockExamSnapshot.findOne({ mockExamId: id, version: mock.snapshotVersion })
+    .select(
+      'paper.questionId paper.type paper.stem paper.media paper.optionsInImage paper.options paper.marks paper.order',
+    )
+    .lean();
+  if (!snapshot) throw ApiError.notFound('Practice paper not found');
+  return {
+    title: mock.title,
+    durationMinutes: mock.durationMinutes,
+    questions: snapshot.paper.sort((a, b) => a.order - b.order),
+  };
+}
+
 export async function generatePractice(
-  { requestId, topicIds, difficulty, count, durationMinutes },
+  { requestId, topicIds, difficulty, count, durationMinutes, subjectQuestionTargets },
   ownerId,
 ) {
   const topics = [...new Set(topicIds)].sort();
   const key = { ownerId, generationRequestId: requestId };
-  const signature = JSON.stringify([topics, difficulty, count, durationMinutes]);
+  const targets = subjectQuestionTargets
+    ?.slice()
+    .sort((a, b) => a.subjectId.localeCompare(b.subjectId));
+  const signature = JSON.stringify([
+    topics,
+    difficulty,
+    count,
+    durationMinutes,
+    ...(targets ? [targets.map(({ subjectId, count }) => [subjectId, count])] : []),
+  ]);
 
   async function existingMock() {
     const mock = await MockExam.findOne(key).select('+generationSignature');
@@ -42,31 +95,28 @@ export async function generatePractice(
     return await transaction(async () => {
       const existing = await existingMock();
       if (existing) return existing;
-      await validatePracticeTopics(topics);
+      const selectedTopics = await validatePracticeTopics(topics);
+      if (targets) {
+        assertSubjectQuestionTargets(
+          selectedTopics.map(({ subjectId }) => subjectId),
+          targets,
+        );
+        if (targets.reduce((total, target) => total + target.count, 0) !== count) {
+          throw ApiError.badRequest(
+            'The subject counts must add up to the total number of questions',
+            {
+              code: 'INVALID_SUBJECT_QUESTION_TARGETS',
+            },
+          );
+        }
+      }
 
       const match = {
         isActive: true,
         difficulty,
         topicIds: { $in: topics.map((id) => new Types.ObjectId(id)) },
       };
-      const [selection] = await PlatformQuestion.aggregate([
-        { $match: match },
-        {
-          $facet: {
-            available: [{ $count: 'count' }],
-            sample: [{ $sample: { size: count } }, { $project: { _id: 1 } }],
-          },
-        },
-      ]);
-      const availableCount = selection.available[0]?.count ?? 0;
-      if (availableCount < count) {
-        throw ApiError.badRequest('Only ' + availableCount + ' questions match these options', {
-          code: 'INSUFFICIENT_QUESTIONS',
-          details: { availableCount },
-        });
-      }
-
-      const ids = selection.sample.map(({ _id }) => _id);
+      const ids = await samplePracticeQuestions(match, count, targets, selectedTopics);
       const questions = await PlatformQuestion.find({ _id: { $in: ids } })
         .select(PAPER_QUESTION_FIELDS + ' +correctAnswer +explanation')
         .lean();
@@ -77,6 +127,7 @@ export async function generatePractice(
         generationSignature: signature,
         title: 'Practice mock · ' + difficulty,
         subjectIds: [...new Set(questions.map((question) => String(question.subjectId)))],
+        subjectQuestionTargets: targets,
         durationMinutes,
         status: EXAM_STATUS.PUBLISHED,
         snapshotVersion: 1,
@@ -87,7 +138,7 @@ export async function generatePractice(
         createdBy: ownerId,
       });
       await MockExamSnapshot.create({
-        ...buildMockSnapshot(mock, questions),
+        ...buildMockSnapshot(mock, questions, await loadQuestionSubjectSnapshots(questions)),
         mockExamId: mock._id,
         version: 1,
         markingScheme: mock.markingScheme,
@@ -105,4 +156,45 @@ export async function generatePractice(
     }
     throw error;
   }
+}
+
+async function samplePracticeQuestions(match, count, targets, topics) {
+  const groups = targets ?? [{ count }];
+  const facets = {};
+  groups.forEach(({ subjectId, count }, index) => {
+    const scope = subjectId
+      ? [
+          {
+            $match: {
+              subjectId: new Types.ObjectId(subjectId),
+              topicIds: {
+                $in: topics
+                  .filter((topic) => String(topic.subjectId) === subjectId)
+                  .map(({ _id }) => _id),
+              },
+            },
+          },
+        ]
+      : [];
+    facets['available' + index] = [...scope, { $count: 'count' }];
+    facets['sample' + index] = [...scope, { $sample: { size: count } }, { $project: { _id: 1 } }];
+  });
+  const [selection] = await PlatformQuestion.aggregate([{ $match: match }, { $facet: facets }]);
+  const shortages = groups.flatMap(({ subjectId, count }, index) => {
+    const availableCount = selection['available' + index][0]?.count ?? 0;
+    return availableCount < count ? [{ subjectId, availableCount, requestedCount: count }] : [];
+  });
+  if (shortages.length) {
+    const availableCount = shortages[0].availableCount;
+    throw ApiError.badRequest(
+      targets
+        ? 'Some subjects have too few matching questions'
+        : 'Only ' + availableCount + ' questions match these options',
+      {
+        code: 'INSUFFICIENT_QUESTIONS',
+        details: targets ? { subjects: shortages } : { availableCount },
+      },
+    );
+  }
+  return groups.flatMap((_, index) => selection['sample' + index].map(({ _id }) => _id));
 }

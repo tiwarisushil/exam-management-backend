@@ -30,3 +30,18 @@ export function shuffleCopy(items, seed) {
   }
   return list;
 }
+
+/** Keep the published section order while preserving the question order within each section. */
+export function orderQuestionsBySection(questions, sections) {
+  if (!sections?.length) return questions;
+
+  const grouped = new Map(
+    sections.map((section) => [String(section.sectionId ?? section._id ?? section.id), []]),
+  );
+  const ungrouped = [];
+  for (const question of questions) {
+    const group = grouped.get(String(question.sectionId)) ?? ungrouped;
+    group.push(question);
+  }
+  return [...grouped.values(), ungrouped].flat();
+}

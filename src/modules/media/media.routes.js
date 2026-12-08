@@ -5,7 +5,7 @@ import { PERMISSIONS } from '#config/permissions.js';
 import { authenticate } from '#middlewares/authenticate.js';
 import { requirePermissions } from '#middlewares/authorize.js';
 import { validate } from '#middlewares/validate.js';
-import { localFilesRouter } from '#modules/media/local-storage.js';
+import { mediaFiles } from '#modules/media/s3-storage.js';
 import * as mediaService from '#modules/media/media.service.js';
 import { uploadAuthQuerySchema, uploadQuerySchema } from '#modules/media/media.validation.js';
 import { sendCreated, sendSuccess } from '#utils/api-response.js';
@@ -13,12 +13,8 @@ import { asyncHandler } from '#utils/async-handler.js';
 
 export const mediaRouter = Router();
 
-/**
- * Local-driver image files. Public like ImageKit URLs (an <img> cannot send a
- * bearer token) and mounted outside the content rate limit, so a page full of
- * diagrams is not throttled. Null when ImageKit or no storage is configured.
- */
-export const mediaFilesRouter = config.media.driver === 'local' ? localFilesRouter() : null;
+/** Stable media URLs redirect to temporary signed S3 downloads. */
+export const mediaFilesRouter = config.media.enabled ? mediaFiles('questions') : null;
 
 mediaRouter.use(authenticate, requirePermissions(PERMISSIONS.QUESTION_WRITE));
 

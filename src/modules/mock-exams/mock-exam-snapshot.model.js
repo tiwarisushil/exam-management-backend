@@ -25,6 +25,9 @@ const snapshotOptionSchema = new Schema(
 const snapshotQuestionSchema = new Schema(
   {
     questionId: { type: Schema.Types.ObjectId, ref: 'Question', required: true },
+    subjectId: { type: Schema.Types.ObjectId, ref: 'Subject' },
+    subjectName: { type: String },
+    subjectCode: { type: String },
     sectionId: { type: Schema.Types.ObjectId, required: true },
     order: { type: Number, required: true },
     type: { type: String, required: true },

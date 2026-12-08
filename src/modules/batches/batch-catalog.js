@@ -1,8 +1,21 @@
 import { ROLES } from '#config/constants.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
 import { User, USER_STATUS } from '#modules/users/user.model.js';
+import { ApiError } from '#utils/api-error.js';
 
 import { Batch } from './batch.model.js';
+
+export async function assertBatchAudience(name, studentClassLists) {
+  if (!name || !studentClassLists.length) return;
+  const batch = await Batch.findOne({ name }).select('classIds').lean();
+  const allowed = new Set((batch?.classIds ?? []).map(String));
+  if (allowed.size && studentClassLists.some((classes) => !classes.some((id) => allowed.has(String(id))))) {
+    throw ApiError.badRequest('Students must belong to an eligible Class/Course for this batch', {
+      code: 'BATCH_CLASS_MISMATCH',
+      details: [{ field: 'batch', message: 'Choose a batch that accepts the student’s Class/Course' }],
+    });
+  }
+}
 
 export async function classCodesForBatchNames(names) {
   return new Set(

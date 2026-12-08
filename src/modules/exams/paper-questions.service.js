@@ -1,11 +1,54 @@
 import { PaperQuestionSnapshot } from '#modules/exams/paper-question-snapshot.model.js';
 import { inPlatformScope, withPlatformScope } from '#modules/organisations/platform-scope.js';
 import { PlatformQuestion, questionBankForScope } from '#modules/questions/question.model.js';
+import { Subject } from '#modules/subjects/subject.model.js';
 import { ApiError } from '#utils/api-error.js';
 import { EXAM_STATUS } from '#config/constants.js';
 
 export const PAPER_QUESTION_FIELDS =
-  'type stem stemText media options optionsInImage difficulty subjectId classIds isActive tags';
+  'type stem stemText media options optionsInImage difficulty subjectId classIds boardIds isActive tags';
+
+/** Resolve immutable subject labels for local and copied global-bank questions. */
+export async function loadQuestionSubjectSnapshots(questions) {
+  const subjectIdOf = (question) => String(question.subjectId?._id ?? question.subjectId ?? '');
+  const localIds = [
+    ...new Set(questions.filter((q) => q.source !== 'global').map(subjectIdOf)),
+  ].filter(Boolean);
+  const globalIds = [
+    ...new Set(questions.filter((q) => q.source === 'global').map(subjectIdOf)),
+  ].filter(Boolean);
+  const [localSubjects, globalSubjects] = await Promise.all([
+    localIds.length
+      ? Subject.find({ _id: { $in: localIds } })
+          .select('code name')
+          .lean()
+      : [],
+    globalIds.length
+      ? withPlatformScope(() =>
+          Subject.find({ _id: { $in: globalIds } })
+            .select('code name')
+            .lean(),
+        )
+      : [],
+  ]);
+  const snapshots = new Map();
+  for (const subject of localSubjects) snapshots.set(`local:${subject.id ?? subject._id}`, subject);
+  for (const subject of globalSubjects)
+    snapshots.set(`global:${subject.id ?? subject._id}`, subject);
+  return snapshots;
+}
+
+export function questionSubjectSnapshot(question, snapshots) {
+  const subjectId = question.subjectId?._id ?? question.subjectId;
+  if (!subjectId) return {};
+  const source = question.source === 'global' ? 'global' : 'local';
+  const subject = snapshots.get(`${source}:${String(subjectId)}`);
+  return {
+    subjectId,
+    ...(subject?.name ? { subjectName: subject.name } : {}),
+    ...(subject?.code ? { subjectCode: subject.code } : {}),
+  };
+}
 
 export async function publishedPaperForExport(exam, Snapshot, idField) {
   if (exam.status === EXAM_STATUS.DRAFT || !exam.snapshotVersion) return null;
@@ -54,7 +97,7 @@ export async function paperQuestions(paper, { full = false, answers = false } = 
   const copyIds = paper.questions
     .filter((entry) => entry.globalQuestionId)
     .map((entry) => entry.questionId);
-  const fields = full || answers ? PAPER_QUESTION_FIELDS : 'subjectId classIds isActive';
+  const fields = full || answers ? PAPER_QUESTION_FIELDS : 'subjectId classIds boardIds isActive';
   const privateQuery = questionBankForScope()
     .find({ _id: { $in: localIds } })
     .select(fields);
@@ -87,13 +130,24 @@ export async function paperQuestions(paper, { full = false, answers = false } = 
   ];
 }
 
-export async function saveGlobalCopies(paper, entries) {
+export async function saveGlobalCopies(paper, entries, assertBoardMatch) {
   const ids = entries.filter((entry) => entry.source === 'global').map((entry) => entry.questionId);
   if (!ids.length && !paper.questions.some((entry) => entry.globalQuestionId)) return new Map();
   if (inPlatformScope()) throw ApiError.badRequest('Platform papers use their own question bank');
 
   const filter = paperFilter(paper);
-  const existing = await PaperQuestionSnapshot.find(filter).select('sourceQuestionId');
+  const existing = await PaperQuestionSnapshot.find(filter)
+    .select('sourceQuestionId content.boardIds')
+    .lean();
+  await assertBoardMatch?.(
+    existing
+      .filter((copy) => ids.includes(String(copy.sourceQuestionId)))
+      .map((copy) => ({
+        _id: copy.sourceQuestionId,
+        boardIds: copy.content.boardIds,
+        source: 'global',
+      })),
+  );
   const copies = new Map(existing.map((copy) => [String(copy.sourceQuestionId), copy._id]));
   const newIds = ids.filter((id) => !copies.has(id));
 
@@ -110,6 +164,7 @@ export async function saveGlobalCopies(paper, entries) {
         details: { missing: newIds.filter((id) => !found.has(id)) },
       });
     }
+    await assertBoardMatch?.(questions.map((question) => ({ ...question, source: 'global' })));
     const created = await PaperQuestionSnapshot.insertMany(
       questions.map((question) => {
         const { _id, correctAnswer, explanation, ...content } = question;

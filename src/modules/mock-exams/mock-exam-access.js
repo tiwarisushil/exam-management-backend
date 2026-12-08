@@ -39,7 +39,7 @@ export function mockAccess(mock, learner, classes) {
   }
   if (learner.role !== ROLES.INDIVIDUAL) return 'hidden';
 
-  const dimensions = ['batch', 'course', 'class', 'board'];
+  const dimensions = ['class', 'board'];
   const targets = dimensions.filter((dimension) => mock.eligibility?.[dimension + 'Ids']?.length);
   if (
     targets.length &&

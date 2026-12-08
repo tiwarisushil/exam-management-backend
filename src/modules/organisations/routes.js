@@ -5,7 +5,7 @@ import { authenticate } from '#middlewares/authenticate.js';
 import { authLimiter, contentLimiter } from '#middlewares/rate-limiter.js';
 import { validate } from '#middlewares/validate.js';
 import { loginSchema } from '#modules/auth/auth.validation.js';
-import { saveLocalLogo } from '#modules/media/local-storage.js';
+import { saveLogo } from '#modules/media/s3-storage.js';
 import { User } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
 import { paginationMeta, sendSuccess, sendCreated } from '#utils/api-response.js';
@@ -118,7 +118,7 @@ const logoBody = express.raw({
 });
 async function uploadLogo(req, res) {
   const owner = req.organisation?._id.toString() ?? 'platform';
-  return sendCreated(res, await saveLocalLogo(req.body, owner));
+  return sendCreated(res, await saveLogo(req.body, owner));
 }
 organisationRouter.post(
   '/branding/logo',

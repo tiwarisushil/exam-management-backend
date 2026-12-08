@@ -27,7 +27,7 @@ export const platformMockMetadataSchema = z
       })
       .nullable()
       .optional(),
-    eligibility: z.object(academicTargetFields).optional(),
+    eligibility: z.strictObject(academicTargetFields).optional(),
   })
   .refine((fields) => Object.keys(fields).length > 0, 'Provide at least one field to update');
 
@@ -57,7 +57,7 @@ export async function updatePlatformMockMetadata(id, input, user) {
   }
   mock.updatedBy = user.id;
   await mock.save();
-  return { planIds: mock.planIds, price: mock.price, eligibility: mock.eligibility };
+  return { planIds: mock.planIds, price: mock.price, eligibility: mock.toJSON().eligibility };
 }
 
 export const organisationMockAudienceSchema = z
@@ -77,7 +77,9 @@ export async function updateOrganisationMockAudience(id, input, user) {
       const unique = [...new Set(batches)];
       const added = unique.filter((batch) => !current.batches.includes(batch));
       if ((await unknownAssignableBatches(added)).length) {
-        throw ApiError.badRequest('Choose batches from this organisation', { code: 'UNKNOWN_BATCH' });
+        throw ApiError.badRequest('Choose batches from this organisation', {
+          code: 'UNKNOWN_BATCH',
+        });
       }
       await reserveCustomBatches(unique);
       current.batches = unique;

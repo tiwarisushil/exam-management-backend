@@ -1,7 +1,10 @@
+import { assertSubjectQuestionTargets } from '#modules/exams/subject-question-targets.js';
 import { Types } from 'mongoose';
 
 import { EXAM_STATUS, MARKING_SCHEMES, REDIS_KEYS } from '#config/constants.js';
 import { getRedis } from '#loaders/redis.js';
+import { assertBoardsUsable } from '#modules/boards/board.service.js';
+import { assertPaperMatchesBoard, selectedBoardIds } from '#modules/exams/exam-rules.js';
 import { assertClassesUsable } from '#modules/classes/class.service.js';
 import { normalizePaperMarking, totalMarksOf } from '#modules/exams/marking.js';
 import { getMockExam } from '#modules/mock-exams/mock-exam-detail.service.js';
@@ -30,12 +33,13 @@ const log = createLogger('mock-exams');
 // ---------------------------------------------------------------- reads
 
 export async function listMockExams(query) {
-  const { page, limit, sort, status, subjectId, classId, listedOnLanding, search } = query;
+  const { page, limit, sort, status, subjectId, classId, boardId, listedOnLanding, search } = query;
 
   const filter = { ownerId: { $exists: false } };
   if (status) filter.status = status;
   if (subjectId) filter.subjectIds = subjectId;
   if (classId) filter.classIds = classId;
+  if (boardId) filter.$or = [{ boardIds: boardId }, { boardIds: { $exists: false }, boardId }];
   if (listedOnLanding !== undefined) filter.listedOnLanding = listedOnLanding;
   if (search) filter.title = { $regex: escapeRegex(search), $options: 'i' };
 
@@ -47,6 +51,8 @@ export async function listMockExams(query) {
       .skip(skip)
       .limit(limit)
       .populate('subjectIds', 'code name')
+      .populate('boardId', 'code name isActive')
+      .populate('boardIds', 'code name isActive')
       .populate('classIds', 'code name')
       .populate('createdBy', 'fullName'),
     MockExam.countDocuments(filter),
@@ -97,12 +103,35 @@ export async function listLandingMockExams() {
 // ---------------------------------------------------------------- writes
 
 export async function createMockExam(payload, user) {
+  assertSubjectQuestionTargets(payload.subjectIds, payload.subjectQuestionTargets);
   await assertSubjectsUsable(payload.subjectIds);
   await assertClassesUsable(payload.classIds);
+  const boardIds = await assertBoardsUsable(selectedBoardIds(payload));
+  const {
+    initialPaper = {
+      markingScheme: MARKING_SCHEMES.PAPER,
+      marksPerQuestion: 1,
+      negativeMarksPerQuestion: 0,
+      sections: [{ title: 'Section A' }],
+    },
+    ...details
+  } = payload;
+  const sections = normalizePaperMarking({
+    ...initialPaper,
+    sections: initialPaper.sections.map((section) => ({ ...section, questions: [] })),
+  });
+  const overall = initialPaper.markingScheme === MARKING_SCHEMES.PAPER;
 
   const mockExam = await MockExam.create({
-    ...payload,
-    sections: [{ title: 'Section A', marksPerQuestion: 1, negativeMarksPerQuestion: 0 }],
+    ...details,
+    boardIds,
+    boardId: null,
+    markingScheme: initialPaper.markingScheme,
+    ...(overall && {
+      marksPerQuestion: initialPaper.marksPerQuestion,
+      negativeMarksPerQuestion: initialPaper.negativeMarksPerQuestion ?? 0,
+    }),
+    sections: sections.map(({ questions: _questions, ...section }) => section),
     createdBy: user.id,
     updatedBy: user.id,
   });
@@ -114,6 +143,10 @@ export async function createMockExam(payload, user) {
 export async function updateMockExam(id, payload, user) {
   const mockExam = await loadMockExam(id);
   assertEditable(mockExam);
+  assertSubjectQuestionTargets(
+    payload.subjectIds ?? mockExam.subjectIds,
+    payload.subjectQuestionTargets ?? mockExam.subjectQuestionTargets,
+  );
 
   if (payload.subjectIds) {
     await assertSubjectsUsable(payload.subjectIds);
@@ -124,10 +157,19 @@ export async function updateMockExam(id, payload, user) {
     assertPaperMatchesClasses(await paperQuestions(mockExam), payload.classIds);
   }
 
+  if (payload.boardIds !== undefined || payload.boardId !== undefined) {
+    const existing = new Set(selectedBoardIds(mockExam).map(String));
+    const boardIds = [...new Set(selectedBoardIds(payload).map(String))];
+    await assertBoardsUsable(boardIds.filter((id) => !existing.has(id)));
+    if (boardIds.length !== existing.size || boardIds.some((id) => !existing.has(id))) {
+      await assertPaperMatchesBoard(await paperQuestions(mockExam), boardIds);
+    }
+    payload = { ...payload, boardIds, boardId: null };
+  }
+
   const { settings, ...rest } = payload;
   Object.assign(mockExam, rest);
   if (settings) mockExam.settings = { ...mockExam.settings.toObject(), ...settings };
-
 
   mockExam.updatedBy = user.id;
   await mockExam.save();
@@ -155,10 +197,14 @@ export async function setPaper(id, payload, user) {
 
     const globalCopies = await preparePaperQuestions(mockExam, entries);
     mockExam.markingScheme = payload.markingScheme;
+    const whole = payload.markingScheme === MARKING_SCHEMES.PAPER;
+    mockExam.marksPerQuestion = whole ? payload.marksPerQuestion : undefined;
+    mockExam.negativeMarksPerQuestion = whole ? (payload.negativeMarksPerQuestion ?? 0) : undefined;
     mockExam.sections = storedSections;
     mockExam.questions = sections.flatMap((section, sectionIndex) =>
       section.questions.map((entry, order) => ({
-        questionId: entry.source === 'global' ? globalCopies.get(entry.questionId) : entry.questionId,
+        questionId:
+          entry.source === 'global' ? globalCopies.get(entry.questionId) : entry.questionId,
         ...(entry.source === 'global' ? { globalQuestionId: entry.questionId } : {}),
         sectionId: storedSections[sectionIndex]._id,
         order,
@@ -167,7 +213,12 @@ export async function setPaper(id, payload, user) {
           : {}),
       })),
     );
-    mockExam.totalMarks = totalMarksOf(mockExam.markingScheme, mockExam.sections, mockExam.questions);
+    mockExam.totalMarks = totalMarksOf(
+      mockExam.markingScheme,
+      mockExam.sections,
+      mockExam.questions,
+      mockExam,
+    );
     mockExam.updatedBy = user.id;
     await mockExam.save();
   });

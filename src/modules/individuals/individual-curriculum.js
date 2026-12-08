@@ -1,28 +1,13 @@
-import { Schema } from 'mongoose';
 import { z } from 'zod';
 
 import { Board } from '#modules/boards/board.model.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
-import { tenantModel } from '#modules/organisations/tenant-model.js';
 import { Subject } from '#modules/subjects/subject.model.js';
 import { Topic } from '#modules/topics/topic.model.js';
 import { ApiError } from '#utils/api-error.js';
 import { objectIdSchema } from '#utils/validators.js';
 
-const optionSchema = new Schema(
-  {
-    kind: { type: String, enum: ['batch', 'course'], required: true },
-    name: { type: String, required: true },
-    isActive: { type: Boolean, default: true },
-  },
-  { timestamps: true },
-);
-optionSchema.index({ organisationId: 1, kind: 1, name: 1 }, { unique: true });
-export const IndividualAcademicOption = tenantModel('IndividualAcademicOption', optionSchema);
-
 const dimensions = {
-  batch: [IndividualAcademicOption, { kind: 'batch' }],
-  course: [IndividualAcademicOption, { kind: 'course' }],
   class: [SchoolClass, {}],
   board: [Board, {}],
 };
@@ -57,26 +42,22 @@ export async function validateAcademicOptions(values, plural = false) {
   );
 }
 
-function list(Model, filter = {}, fields = 'name code') {
+function list(Model, filter = {}, fields = 'name code', sort = 'name') {
   return Model.find({ ...filter, isActive: true })
     .select(fields)
-    .sort('name')
+    .sort(sort)
     .lean();
 }
 
 export async function getPlatformCurriculum() {
-  const [batches, courses, classes, boards, subjects, topics] = await Promise.all([
-    list(IndividualAcademicOption, { kind: 'batch' }),
-    list(IndividualAcademicOption, { kind: 'course' }),
-    list(SchoolClass),
+  const [classes, boards, subjects, topics] = await Promise.all([
+    list(SchoolClass, {}, 'name code', 'order name'),
     list(Board),
     list(Subject),
     list(Topic, {}, 'name subjectId'),
   ]);
   const activeSubjects = new Set(subjects.map(({ _id }) => String(_id)));
   return {
-    batches,
-    courses,
     classes,
     boards,
     subjects,
@@ -93,4 +74,5 @@ export async function validatePracticeTopics(ids) {
   if (topics.length !== ids.length || active !== subjects.length) {
     throw ApiError.badRequest('Choose active Global topics');
   }
+  return topics;
 }

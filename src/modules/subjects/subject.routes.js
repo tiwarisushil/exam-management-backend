@@ -26,6 +26,15 @@ subjectRouter
   .post(canManage, validate({ body: createSubjectSchema }), controller.create);
 
 subjectRouter
+  .get(
+    '/suggestions',
+    canManage,
+    validate({ query: listSubjectsQuerySchema }),
+    controller.suggestions,
+  )
+  .post('/:id/membership', canManage, validate({ params: idParamSchema }), controller.join);
+
+subjectRouter
   .route('/:id')
   .get(canRead, validate({ params: idParamSchema }), controller.getById)
   .patch(

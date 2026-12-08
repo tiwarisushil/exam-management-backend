@@ -20,6 +20,7 @@ import * as mockExamService from '#modules/mock-exams/mock-exam.service.js';
 import { Question } from '#modules/questions/question.model.js';
 import * as questionService from '#modules/questions/question.service.js';
 import { Subject } from '#modules/subjects/subject.model.js';
+import { createSubject } from '#modules/subjects/subject.service.js';
 import { Topic } from '#modules/topics/topic.model.js';
 import { User, USER_STATUS } from '#modules/users/user.model.js';
 import { BOARDS, CLASSES, SUBJECTS, SUBJECT_TOPICS, TOPIC_TAGS } from '#scripts/seed-demo-curriculum.js';
@@ -154,7 +155,10 @@ async function seedCatalog() {
 
   const subjects = new Map();
   for (const { code, ...data } of SUBJECTS) {
-    subjects.set(code, await ensure('subjects', Subject, { code }, data));
+    const existing = await Subject.findOne({ code });
+    const subject = existing ?? await Subject.findById((await createSubject({ code, ...data })).id);
+    tally('subjects', !existing);
+    subjects.set(code, subject);
   }
 
   return { boards, classes, subjects };

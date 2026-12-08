@@ -1,3 +1,4 @@
+import { subjectQuestionTargetCheck } from '#modules/exams/subject-question-targets.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
 import { publishedPaperForExport } from '#modules/exams/paper-questions.service.js';
@@ -12,6 +13,8 @@ import { ApiError } from '#utils/api-error.js';
 export async function getExam(id, { paperExport = false } = {}) {
   const exam = await Exam.findById(id)
     .populate('subjectIds', 'code name isActive')
+    .populate('boardId', 'code name isActive')
+    .populate('boardIds', 'code name isActive')
     .populate('classIds', 'code name isActive')
     .populate('createdBy', 'fullName')
     .populate('updatedBy', 'fullName');
@@ -35,7 +38,7 @@ async function toExamDetail(exam) {
       .sort((a, b) => a.order - b.order)
       .map((entry) => {
         const question = byId.get(String(entry.questionId));
-        const effective = resolveMarks(exam.markingScheme, section, entry);
+        const effective = resolveMarks(exam.markingScheme, section, entry, exam);
         return {
           questionId: String(entry.globalQuestionId ?? entry.questionId),
           ...(entry.globalQuestionId ? { source: 'global' } : {}),
@@ -93,9 +96,9 @@ function summarizePaper(sections) {
 }
 
 /** Each check is reported individually so the UI can show a publish checklist. */
-export async function getPublishReadiness(exam) {
+export async function getPublishReadiness(exam, paper) {
   const now = new Date();
-  const questions = await paperQuestions(exam);
+  const questions = paper ?? (await paperQuestions(exam));
   const inactive = questions.filter((question) => !question.isActive).length;
   const missing = exam.questions.length - questions.length;
   const reachable = await countReachableStudents(exam._id);
@@ -105,6 +108,9 @@ export async function getPublishReadiness(exam) {
   ).length;
 
   const checks = [
+    ...(exam.subjectQuestionTargets?.length
+      ? [subjectQuestionTargetCheck(exam.subjectQuestionTargets, questions)]
+      : []),
     {
       code: 'HAS_QUESTIONS',
       label: 'The paper has at least one question',
@@ -123,7 +129,7 @@ export async function getPublishReadiness(exam) {
     {
       code: 'MARKS_POSITIVE',
       label: 'The paper is worth more than zero marks',
-      passed: totalMarksOf(exam.markingScheme, exam.sections, exam.questions) > 0,
+      passed: totalMarksOf(exam.markingScheme, exam.sections, exam.questions, exam) > 0,
     },
     {
       code: 'HAS_STUDENTS',

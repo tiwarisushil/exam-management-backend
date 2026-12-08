@@ -287,13 +287,13 @@ export const schemas = {
   Media: {
     type: 'object',
     description:
-      'An image stored on ImageKit and served from its CDN (diagrams, structural formulas).',
+      'An image stored in S3 and delivered through a signed URL (diagrams, structural formulas).',
     required: ['url', 'fileId'],
     properties: {
       url: {
         type: 'string',
         format: 'uri',
-        example: 'https://ik.imagekit.io/your_id/exams/questions/64b7.../cell.png',
+        example: 'https://api.example.com/api/v1/media/files/64b7.../cell.png',
       },
       fileId: { type: 'string', example: '6650f1c2e3a9b1d2c3e4f5a6' },
       filePath: { type: 'string', example: '/exams/questions/64b7.../cell.png' },
@@ -434,9 +434,11 @@ export const schemas = {
           },
         },
       },
+      marksPerQuestion: { type: 'number', minimum: 0, maximum: 100 },
+      negativeMarksPerQuestion: { type: 'number', minimum: 0, maximum: 100 },
       markingScheme: {
         type: 'string',
-        enum: ['section', 'question'],
+        enum: ['paper', 'section', 'question'],
         description: "Exactly one rule decides every question's marks in this paper.",
       },
       totalMarks: { type: 'number', example: 100 },
@@ -482,9 +484,11 @@ export const schemas = {
       scheduleEnd: timestamp,
       durationMinutes: { type: 'integer', example: 90 },
       settings: { $ref: '#/components/schemas/ExamSettings' },
+      marksPerQuestion: { type: 'number', minimum: 0, maximum: 100 },
+      negativeMarksPerQuestion: { type: 'number', minimum: 0, maximum: 100 },
       markingScheme: {
         type: 'string',
-        enum: ['section', 'question'],
+        enum: ['paper', 'section', 'question'],
         description: "Exactly one rule decides every question's marks in this paper.",
       },
       totalMarks: { type: 'number', example: 100 },
@@ -825,7 +829,7 @@ export const schemas = {
   MediaStatus: {
     type: 'object',
     properties: {
-      enabled: { type: 'boolean', description: 'False until ImageKit keys are configured.' },
+      enabled: { type: 'boolean', description: 'False until the S3 bucket and region are configured.' },
       maxFileBytes: { type: 'integer' },
       allowedTypes: { type: 'array', items: { type: 'string' } },
     },

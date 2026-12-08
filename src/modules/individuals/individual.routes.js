@@ -8,6 +8,7 @@ import { requirePermissions } from '#middlewares/authorize.js';
 import { validate } from '#middlewares/validate.js';
 import { PERMISSIONS, permissionsForRole } from '#config/permissions.js';
 import { curriculumMetricsRouter } from '#modules/admin/admin.routes.js';
+import { PaperQuestionSnapshot } from '#modules/exams/paper-question-snapshot.model.js';
 import { attemptRouter } from '#modules/attempts/attempt.routes.js';
 import * as auth from '#modules/auth/auth.controller.js';
 import { authSessionRouter } from '#modules/auth/auth.routes.js';
@@ -16,10 +17,9 @@ import { classRouter } from '#modules/classes/class.routes.js';
 import {
   academicProfileFields,
   getPlatformCurriculum,
-  IndividualAcademicOption,
   validateAcademicOptions,
 } from './individual-curriculum.js';
-import { generatePractice, practiceSchema } from './individual-practice.service.js';
+import { generatePractice, practiceSchema, previewPractice } from './individual-practice.service.js';
 import { mediaRouter } from '#modules/media/media.routes.js';
 import { platformMockExamRouter } from '#modules/mock-exams/mock-exam.routes.js';
 import { notificationRouter } from '#modules/notifications/notification.routes.js';
@@ -27,7 +27,7 @@ import { Plan } from '#modules/organisations/models.js';
 import { INDIVIDUAL_SLUG, withPlatformScope } from '#modules/organisations/platform-scope.js';
 import { profileRouter } from '#modules/profile/profile.routes.js';
 import { questionRouter } from '#modules/questions/question.routes.js';
-import { listQuestions } from '#modules/questions/question.service.js';
+import { getQuestion, listQuestions } from '#modules/questions/question.service.js';
 import { listQuestionsQuerySchema } from '#modules/questions/question.validation.js';
 import { recycleBinRouter } from '#modules/recycle-bin/recycle-bin.routes.js';
 import { settingRouter } from '#modules/settings/setting.routes.js';
@@ -44,7 +44,7 @@ export const individualRouter = Router();
 export const individualAdminRouter = Router();
 export const globalBankRouter = Router();
 
-export const individualProfileSchema = z.object(academicProfileFields);
+export const individualProfileSchema = z.strictObject(academicProfileFields);
 export const registrationSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   email: emailSchema,
@@ -61,8 +61,8 @@ individualRouter.get('/branding', contentLimiter, (_req, res) =>
   sendSuccess(res, { name: 'Individual learning', themeColor: '#4f5fe8' }),
 );
 individualRouter.get('/curriculum', contentLimiter, async (_req, res) => {
-  const { batches, courses, classes, boards } = await getPlatformCurriculum();
-  return sendSuccess(res, { batches, courses, classes, boards });
+  const { classes, boards } = await getPlatformCurriculum();
+  return sendSuccess(res, { classes, boards });
 });
 individualRouter.post(
   '/auth/register',
@@ -100,7 +100,7 @@ individualRouter.patch(
     for (const [field, value] of Object.entries(req.body))
       user.set('academicProfile.' + field, value);
     await user.save();
-    return sendSuccess(res, user.academicProfile);
+    return sendSuccess(res, { classId: user.academicProfile.classId, boardId: user.academicProfile.boardId });
   },
 );
 individualRouter.get('/practice/topics', contentLimiter, async (_req, res) => {
@@ -112,6 +112,9 @@ individualRouter.post(
   contentLimiter,
   validate({ body: practiceSchema }),
   async (req, res) => sendCreated(res, await generatePractice(req.body, req.user.id)),
+);
+individualRouter.get('/practice/:id/paper', contentLimiter, validate({ params: idParamSchema }), async (req, res) =>
+  sendSuccess(res, await previewPractice(req.params.id, req.user.id)),
 );
 individualRouter.use('/profile', contentLimiter, profileRouter);
 individualRouter.use('/notifications', contentLimiter, notificationRouter);
@@ -137,6 +140,28 @@ globalBankRouter.get(
     return sendSuccess(res, items, {
       meta: paginationMeta({ page: req.query.page, limit: req.query.limit, total }),
     });
+  },
+);
+globalBankRouter.get(
+  '/questions/:id',
+  validate({ params: idParamSchema, query: z.object({ copyId: objectIdSchema.optional() }) }),
+  async (req, res) => {
+    if (req.query.copyId) {
+      const copy = await PaperQuestionSnapshot.findOne({
+        _id: req.query.copyId,
+        sourceQuestionId: req.params.id,
+      }).select('+correctAnswer +explanation').lean();
+      if (!copy) throw ApiError.notFound('Paper question not found');
+      return sendSuccess(res, {
+        ...copy.content,
+        correctAnswer: copy.correctAnswer,
+        explanation: copy.explanation,
+      });
+    }
+    const question = await withPlatformScope(() =>
+      getQuestion(req.params.id, { id: req.user.id, role: ROLES.ADMIN }),
+    );
+    return sendSuccess(res, question);
   },
 );
 
@@ -175,32 +200,6 @@ individualAdminRouter.get('/profile/classes', async (_req, res) =>
 function rowWithId(row) {
   return { ...row, id: String(row._id) };
 }
-
-export const optionInput = z.object({
-  kind: z.enum(['batch', 'course']),
-  name: z.string().trim().min(1).max(120),
-  isActive: z.boolean().default(true),
-});
-individualAdminRouter.get('/academic-options', async (_req, res) =>
-  sendSuccess(res, await IndividualAcademicOption.find().sort('kind name').lean()),
-);
-individualAdminRouter.post('/academic-options', validate({ body: optionInput }), async (req, res) =>
-  sendCreated(res, await IndividualAcademicOption.create(req.body)),
-);
-individualAdminRouter.patch(
-  '/academic-options/:id',
-  validate({
-    params: idParamSchema,
-    body: optionInput.pick({ name: true, isActive: true }).partial(),
-  }),
-  async (req, res) => {
-    const option = await IndividualAcademicOption.findByIdAndUpdate(req.params.id, req.body, {
-      new: true,
-    });
-    if (!option) throw ApiError.notFound('Academic option not found');
-    return sendSuccess(res, option);
-  },
-);
 
 const individualPlan = { audience: 'individual' };
 export const accountPlanInput = z.object({ planId: objectIdSchema.nullable() });
@@ -247,7 +246,7 @@ individualAdminRouter.get(
         .sort({ fullName: 1, _id: 1 })
         .skip(skip)
         .limit(limit)
-        .select('fullName email academicProfile individualPlanId')
+        .select('fullName email academicProfile.classId academicProfile.boardId individualPlanId')
         .lean(),
       User.countDocuments(filter),
     ]);

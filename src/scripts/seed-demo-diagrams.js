@@ -1,7 +1,7 @@
 import { deflateSync } from 'node:zlib';
 
 import { config } from '#config/index.js';
-import { saveLocalImage } from '#modules/media/local-storage.js';
+import { saveImage } from '#modules/media/s3-storage.js';
 
 /**
  * Tiny educational PNGs for the demo seed (local media driver only).
@@ -518,14 +518,14 @@ const ALTS = {
  * When media is not the local driver, returns an empty map (callers skip image variants).
  */
 export async function buildDemoDiagrams(subjectId) {
-  if (config.media.driver !== 'local') return new Map();
+  if (!config.media.enabled) return new Map();
 
   const media = new Map();
   for (const [key, paint] of Object.entries(RECIPES)) {
     const canvas = createCanvas(360, 280);
     paint(canvas);
     const buffer = encodePng(canvas);
-    const stored = await saveLocalImage(buffer, {
+    const stored = await saveImage(buffer, {
       subjectId: String(subjectId),
       fileName: `demo-${key}.png`,
     });
@@ -542,5 +542,5 @@ export async function buildDemoDiagrams(subjectId) {
 }
 
 export function mediaEnabledForSeed() {
-  return config.media.driver === 'local';
+  return config.media.enabled;
 }

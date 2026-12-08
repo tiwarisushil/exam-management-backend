@@ -1,7 +1,7 @@
 import { Schema } from 'mongoose';
 
 /**
- * Reference to an image already stored on ImageKit (planning-and-docs/08).
+ * Reference to an image already stored in S3 (planning-and-docs/08).
  * Only the URL and ids live in Mongo; the bytes are served by the CDN.
  */
 export const mediaSchema = new Schema(

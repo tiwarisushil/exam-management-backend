@@ -1,5 +1,6 @@
 import { jsonBody, queryParams } from '#docs/zod-openapi.js';
 import {
+  batchCreateSchema,
   batchNameSchema,
   batchRenameSchema,
   batchStudentsSchema,
@@ -19,7 +20,7 @@ export const batchPaths = {
     post: {
       tags,
       summary: 'Create an organisation batch',
-      requestBody: jsonBody(batchNameSchema),
+      requestBody: jsonBody(batchCreateSchema),
       responses: { 201: success('Batch created') },
     },
     patch: {

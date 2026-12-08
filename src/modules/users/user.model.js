@@ -34,8 +34,6 @@ const userSchema = new Schema(
     batch: { type: String, trim: true },
 
     academicProfile: {
-      batchId: Schema.Types.ObjectId,
-      courseId: Schema.Types.ObjectId,
       classId: Schema.Types.ObjectId,
       boardId: Schema.Types.ObjectId,
     },
@@ -46,6 +44,7 @@ const userSchema = new Schema(
 );
 
 toJsonPlugin(userSchema, { hide: ['passwordHash'] });
+userSchema.get('toJSON').schemaFieldsOnly = true;
 userSchema.plugin(softDeletePlugin);
 
 userSchema.index({ organisationId: 1, role: 1, batch: 1 });

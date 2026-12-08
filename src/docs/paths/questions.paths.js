@@ -76,7 +76,7 @@ export const questionPaths = {
         '(`EMPTY_QUESTION` / `EMPTY_OPTION` when neither is given). Use images for geometry',
         'figures, biology diagrams or chemical structures: upload each file with',
         '`GET /media/upload-auth`, then send the returned `url` and `fileId` in `media[]` or',
-        "`options[].image`. Only URLs on this server's ImageKit endpoint are accepted",
+        "`options[].image`. Only URLs on this server's media endpoint are accepted",
         '(`INVALID_MEDIA_URL`). Add `alt` text so screen-reader users can follow the diagram.',
         '',
         '**Marks** are not set here. The same question can be worth different marks in different',
@@ -89,7 +89,7 @@ export const questionPaths = {
           stem: 'Identify the organelle marked X in the diagram.',
           media: [
             {
-              url: 'https://ik.imagekit.io/your_id/exams/questions/64b7f1a2c3d4e5f6a7b8c9d0/cell.png',
+              url: 'https://api.example.com/api/v1/media/files/64b7f1a2c3d4e5f6a7b8c9d0/cell.png',
               fileId: '6650f1c2e3a9b1d2c3e4f5a6',
               alt: 'Plant cell with one organelle labelled X',
             },

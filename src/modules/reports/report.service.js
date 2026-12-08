@@ -16,6 +16,10 @@ import { resultPublishQueue } from '#jobs/queues.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
 import { Result } from '#modules/reports/result.model.js';
+import {
+  combineSubjectPerformance,
+  subjectPerformanceForPaper,
+} from '#modules/reports/subject-performance.js';
 import { User } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
 import { toMongoPagination } from '#utils/pagination.js';
@@ -37,9 +41,7 @@ export async function listExamResults(examId, query, _user) {
   if (batch || search) {
     const groups = batch ? [{ $or: await studentGroupConditions([batch]) }] : [];
     if (search) groups.push({ $or: anyFieldContains(['fullName', 'email'], search) });
-    const students = await User.find({ role: 'student', $and: groups })
-      .select('_id')
-      .lean();
+    const students = await User.find({ role: 'student', $and: groups }).select('_id').lean();
     studentIds = students.map((row) => row._id);
     filter.studentId = { $in: studentIds };
   }
@@ -127,8 +129,7 @@ export async function getAttemptResult(attemptId, user) {
     throw ApiError.forbidden('Results have not been published yet', { code: 'RESULT_UNPUBLISHED' });
   }
 
-  const isMock =
-    attempt.sourceType === ATTEMPT_SOURCE.MOCK_EXAM || Boolean(attempt.mockExamId);
+  const isMock = attempt.sourceType === ATTEMPT_SOURCE.MOCK_EXAM || Boolean(attempt.mockExamId);
 
   const [snapshot, answers, paper] = await Promise.all([
     isMock
@@ -150,14 +151,9 @@ export async function getAttemptResult(attemptId, user) {
       : Exam.findById(attempt.examId).select('title').lean(),
   ]);
 
-  const answerByQuestion = new Map(
-    answers.map((row) => [String(row.questionId), row]),
-  );
+  const answerByQuestion = new Map(answers.map((row) => [String(row.questionId), row]));
   const keyByQuestion = new Map(
-    (snapshot?.answerKey ?? []).map((entry) => [
-      String(entry.questionId),
-      entry,
-    ]),
+    (snapshot?.answerKey ?? []).map((entry) => [String(entry.questionId), entry]),
   );
 
   const items = [...(snapshot?.paper ?? [])]
@@ -167,13 +163,15 @@ export async function getAttemptResult(attemptId, user) {
       const answerRow = answerByQuestion.get(questionId);
       const key = keyByQuestion.get(questionId);
       const isCorrect = answerRow?.isCorrect;
-      const status =
-        isCorrect === true ? 'correct' : isCorrect === false ? 'wrong' : 'unanswered';
+      const status = isCorrect === true ? 'correct' : isCorrect === false ? 'wrong' : 'unanswered';
 
       return {
         questionId,
         order: question.order,
         type: question.type,
+        subjectId: question.subjectId ? String(question.subjectId) : null,
+        subjectName: question.subjectName ?? null,
+        subjectCode: question.subjectCode ?? null,
         stem: question.stem ?? '',
         media: question.media ?? [],
         options: question.options ?? [],
@@ -188,6 +186,7 @@ export async function getAttemptResult(attemptId, user) {
         status,
       };
     });
+  const subjectPerformance = subjectPerformanceForPaper(snapshot?.paper, answers);
 
   return {
     ...serializeResultRow(result.toObject ? result.toObject() : result),
@@ -206,6 +205,7 @@ export async function getAttemptResult(attemptId, user) {
           })),
         }
       : {}),
+    subjectPerformance,
     items,
   };
 }
@@ -233,8 +233,7 @@ export async function exportExamResultsCsv(examId, query, user) {
 
   const lines = [header.join(',')];
   for (const row of items) {
-    const percent =
-      row.maxScore > 0 ? ((row.score / row.maxScore) * 100).toFixed(2) : '0.00';
+    const percent = row.maxScore > 0 ? ((row.score / row.maxScore) * 100).toFixed(2) : '0.00';
     lines.push(
       [
         csv(row.student?.fullName),
@@ -343,11 +342,7 @@ export async function getExamItemAnalysis(examId) {
         correct: { $sum: { $cond: ['$isCorrect', 1, 0] } },
         wrong: {
           $sum: {
-            $cond: [
-              { $and: [{ $ne: ['$answer', null] }, { $eq: ['$isCorrect', false] }] },
-              1,
-              0,
-            ],
+            $cond: [{ $and: [{ $ne: ['$answer', null] }, { $eq: ['$isCorrect', false] }] }, 1, 0],
           },
         },
         avgMarks: { $avg: '$awardedMarks' },
@@ -360,8 +355,7 @@ export async function getExamItemAnalysis(examId) {
     const row = byQuestion.get(String(entry.questionId));
     const answered = row?.answered ?? 0;
     const correct = row?.correct ?? 0;
-    const facility =
-      gradedAttempts > 0 ? Number(((correct / gradedAttempts) * 100).toFixed(1)) : 0;
+    const facility = gradedAttempts > 0 ? Number(((correct / gradedAttempts) * 100).toFixed(1)) : 0;
     return {
       questionId: String(entry.questionId),
       order: entry.order,
@@ -418,6 +412,7 @@ export async function listStudentResults(user) {
       correctCount: showScore ? row.correctCount : null,
       wrongCount: showScore ? row.wrongCount : null,
       unansweredCount: showScore ? row.unansweredCount : null,
+      subjectPerformance: showScore ? row.subjectPerformance : [],
       isPublished: row.isPublished,
       gradedAt: row.gradedAt,
       publishedAt: row.isPublished ? row.gradedAt : null,
@@ -427,6 +422,9 @@ export async function listStudentResults(user) {
   });
 
   const scored = items.filter((row) => row.percent != null);
+  const cumulativeSubjectPerformance = await loadCumulativeSubjectPerformance(user.id, {
+    publishedOnly: true,
+  });
   const avgPercent =
     scored.length > 0
       ? Number((scored.reduce((sum, row) => sum + row.percent, 0) / scored.length).toFixed(1))
@@ -440,6 +438,7 @@ export async function listStudentResults(user) {
       bestPercent: scored.length ? Math.max(...scored.map((row) => row.percent)) : 0,
       exams: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.EXAM).length,
       mocks: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.MOCK_EXAM).length,
+      subjectPerformance: cumulativeSubjectPerformance,
     },
   };
 }
@@ -454,7 +453,12 @@ export async function listStudentAttemptHistory(studentId) {
     throw ApiError.notFound('Student not found');
   }
 
-  const items = await listAttemptHistoryItems(student._id);
+  const historyItems = await listAttemptHistoryItems(student._id);
+  const cumulativeSubjectPerformance = await loadCumulativeSubjectPerformance(student._id);
+  const items = historyItems.map((row) => ({
+    ...row,
+    subjectPerformance: row.status === ATTEMPT_STATUS.GRADED ? row.subjectPerformance : [],
+  }));
   const graded = items.filter((row) => row.status === ATTEMPT_STATUS.GRADED && row.percent != null);
   const avgPercent =
     graded.length > 0
@@ -473,15 +477,13 @@ export async function listStudentAttemptHistory(studentId) {
       bestPercent: graded.length ? Math.max(...graded.map((row) => row.percent)) : 0,
       exams: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.EXAM).length,
       mocks: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.MOCK_EXAM).length,
+      subjectPerformance: cumulativeSubjectPerformance,
     },
   };
 }
 
 async function listAttemptHistoryItems(studentId) {
-  const attempts = await ExamAttempt.find({ studentId })
-    .sort({ startAt: -1 })
-    .limit(200)
-    .lean();
+  const attempts = await ExamAttempt.find({ studentId }).sort({ startAt: -1 }).limit(200).lean();
 
   if (attempts.length === 0) return [];
 
@@ -489,27 +491,63 @@ async function listAttemptHistoryItems(studentId) {
   const examIds = attempts.filter((row) => row.examId).map((row) => row.examId);
   const mockIds = attempts.filter((row) => row.mockExamId).map((row) => row.mockExamId);
 
-  const [results, exams, mocks] = await Promise.all([
+  const examSnapshotPairs = attempts
+    .filter((row) => row.examId && row.snapshotVersion)
+    .map((row) => ({ examId: row.examId, version: row.snapshotVersion }));
+  const mockSnapshotPairs = attempts
+    .filter((row) => row.mockExamId && row.snapshotVersion)
+    .map((row) => ({ mockExamId: row.mockExamId, version: row.snapshotVersion }));
+
+  const [results, exams, mocks, examSnapshots, mockSnapshots, answers] = await Promise.all([
     Result.find({ attemptId: { $in: attemptIds } }).lean(),
     examIds.length
-      ? Exam.find({ _id: { $in: examIds } }).select('title scheduleStart scheduleEnd').lean()
+      ? Exam.find({ _id: { $in: examIds } })
+          .select('title scheduleStart scheduleEnd')
+          .lean()
       : [],
     mockIds.length
-      ? MockExam.find({ _id: { $in: mockIds } }).select('title').lean()
+      ? MockExam.find({ _id: { $in: mockIds } })
+          .select('title')
+          .lean()
       : [],
+    examSnapshotPairs.length
+      ? ExamSnapshot.find({ $or: examSnapshotPairs }).select('examId version paper').lean()
+      : [],
+    mockSnapshotPairs.length
+      ? MockExamSnapshot.find({ $or: mockSnapshotPairs }).select('mockExamId version paper').lean()
+      : [],
+    AttemptAnswer.find({ attemptId: { $in: attemptIds } })
+      .select('attemptId questionId awardedMarks')
+      .lean(),
   ]);
 
   const resultByAttempt = new Map(results.map((row) => [String(row.attemptId), row]));
   const examById = new Map(exams.map((row) => [String(row._id), row]));
   const mockById = new Map(mocks.map((row) => [String(row._id), row]));
+  const snapshotByVersion = new Map([
+    ...examSnapshots.map((snapshot) => [`exam:${snapshot.examId}:${snapshot.version}`, snapshot]),
+    ...mockSnapshots.map((snapshot) => [
+      `mock:${snapshot.mockExamId}:${snapshot.version}`,
+      snapshot,
+    ]),
+  ]);
+  const answersByAttempt = new Map();
+  for (const answer of answers) {
+    const key = String(answer.attemptId);
+    const rows = answersByAttempt.get(key) ?? [];
+    rows.push(answer);
+    answersByAttempt.set(key, rows);
+  }
 
   return attempts.map((attempt) => {
-    const isMock =
-      attempt.sourceType === ATTEMPT_SOURCE.MOCK_EXAM || Boolean(attempt.mockExamId);
+    const isMock = attempt.sourceType === ATTEMPT_SOURCE.MOCK_EXAM || Boolean(attempt.mockExamId);
     const paper = isMock
       ? mockById.get(String(attempt.mockExamId))
       : examById.get(String(attempt.examId));
     const result = resultByAttempt.get(String(attempt._id));
+    const snapshot = snapshotByVersion.get(
+      `${isMock ? 'mock' : 'exam'}:${isMock ? attempt.mockExamId : attempt.examId}:${attempt.snapshotVersion}`,
+    );
     const score = result?.score ?? attempt.score ?? null;
     const maxScore = result?.maxScore ?? attempt.maxScore ?? null;
     const percent =
@@ -534,6 +572,10 @@ async function listAttemptHistoryItems(studentId) {
       correctCount: result?.correctCount ?? null,
       wrongCount: result?.wrongCount ?? null,
       unansweredCount: result?.unansweredCount ?? null,
+      subjectPerformance:
+        attempt.status === ATTEMPT_STATUS.GRADED
+          ? subjectPerformanceForPaper(snapshot?.paper, answersByAttempt.get(String(attempt._id)))
+          : [],
       isPublished: result ? Boolean(result.isPublished) : false,
       integrityWarningCount: attempt.integrityWarningCount ?? 0,
       integrityLogs: (attempt.integrityLogs ?? []).map((entry) => ({
@@ -545,6 +587,74 @@ async function listAttemptHistoryItems(studentId) {
       submitReason: integritySubmitReason(attempt),
     };
   });
+}
+
+async function loadCumulativeSubjectPerformance(studentId, { publishedOnly = false } = {}) {
+  const attempts = await ExamAttempt.find({ studentId, status: ATTEMPT_STATUS.GRADED })
+    .select('_id examId mockExamId snapshotVersion sourceType')
+    .lean();
+  if (!attempts.length) return [];
+
+  let eligibleAttempts = attempts;
+  if (publishedOnly) {
+    const published = await Result.find({
+      attemptId: { $in: attempts.map((attempt) => attempt._id) },
+      isPublished: true,
+    })
+      .select('attemptId')
+      .lean();
+    const publishedIds = new Set(published.map((result) => String(result.attemptId)));
+    eligibleAttempts = attempts.filter((attempt) => publishedIds.has(String(attempt._id)));
+  }
+  if (!eligibleAttempts.length) return [];
+
+  const examPairs = eligibleAttempts
+    .filter((attempt) => attempt.examId && attempt.snapshotVersion)
+    .map((attempt) => ({ examId: attempt.examId, version: attempt.snapshotVersion }));
+  const mockPairs = eligibleAttempts
+    .filter((attempt) => attempt.mockExamId && attempt.snapshotVersion)
+    .map((attempt) => ({ mockExamId: attempt.mockExamId, version: attempt.snapshotVersion }));
+  const attemptIds = eligibleAttempts.map((attempt) => attempt._id);
+  const [examSnapshots, mockSnapshots, answers] = await Promise.all([
+    examPairs.length
+      ? ExamSnapshot.find({ $or: examPairs }).select('examId version paper').lean()
+      : [],
+    mockPairs.length
+      ? MockExamSnapshot.find({ $or: mockPairs }).select('mockExamId version paper').lean()
+      : [],
+    AttemptAnswer.find({ attemptId: { $in: attemptIds } })
+      .select('attemptId questionId awardedMarks')
+      .lean(),
+  ]);
+  const snapshots = new Map([
+    ...examSnapshots.map((snapshot) => [`exam:${snapshot.examId}:${snapshot.version}`, snapshot]),
+    ...mockSnapshots.map((snapshot) => [
+      `mock:${snapshot.mockExamId}:${snapshot.version}`,
+      snapshot,
+    ]),
+  ]);
+  const answersByAttempt = new Map();
+  for (const answer of answers) {
+    const key = String(answer.attemptId);
+    const rows = answersByAttempt.get(key) ?? [];
+    rows.push(answer);
+    answersByAttempt.set(key, rows);
+  }
+
+  return combineSubjectPerformance(
+    eligibleAttempts.map((attempt) => {
+      const isMock = attempt.sourceType === ATTEMPT_SOURCE.MOCK_EXAM || Boolean(attempt.mockExamId);
+      const snapshot = snapshots.get(
+        `${isMock ? 'mock' : 'exam'}:${isMock ? attempt.mockExamId : attempt.examId}:${attempt.snapshotVersion}`,
+      );
+      return {
+        subjectPerformance: subjectPerformanceForPaper(
+          snapshot?.paper,
+          answersByAttempt.get(String(attempt._id)),
+        ),
+      };
+    }),
+  );
 }
 
 /**

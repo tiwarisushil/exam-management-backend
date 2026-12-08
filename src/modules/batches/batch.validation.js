@@ -4,7 +4,8 @@ import { objectIdSchema } from '#utils/validators.js';
 
 const name = z.string().trim().min(1).max(50);
 export const batchNameSchema = z.object({ name });
-export const batchRenameSchema = z.strictObject({ name });
+export const batchCreateSchema = batchNameSchema.extend({ classIds: z.array(objectIdSchema).max(100).default([]) });
+export const batchRenameSchema = z.strictObject({ name, classIds: z.array(objectIdSchema).max(100).optional() });
 export const batchStudentsSchema = z
   .strictObject({
     studentIds: z.array(objectIdSchema).max(500).optional(),

@@ -3,7 +3,7 @@ import { isSeat, recordUsage } from '#modules/organisations/billing.js';
 import { ROLES } from '#config/constants.js';
 import { listSessions, revokeAllSessions } from '#modules/auth/refresh-session.store.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
-import { reserveCustomBatches } from '#modules/batches/batch-catalog.js';
+import { assertBatchAudience, reserveCustomBatches } from '#modules/batches/batch-catalog.js';
 import { assertClassesUsable } from '#modules/classes/class.service.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
 import { legacyClassesByBatch } from '#modules/classes/student-placement.js';
@@ -119,6 +119,7 @@ export async function createUser(payload) {
       batch = undefined;
     }
     await reserveCustomBatches([batch]);
+    await assertBatchAudience(batch, [classes]);
     const user = await User.create({
       fullName: payload.fullName,
       email: payload.email,
@@ -171,6 +172,7 @@ export async function updateUser(id, payload, actor) {
       user.batch = batch && !legacy.has(batch) ? batch : undefined;
       user.classes = [...classes];
       await reserveCustomBatches([currentBatch, user.batch]);
+      await assertBatchAudience(user.batch, [user.classes]);
     }
     if (nextRole === ROLES.TEACHER && (requestedClasses || previousRole !== nextRole)) {
       user.classes = requestedClasses ?? [];

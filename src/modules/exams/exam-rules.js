@@ -1,4 +1,6 @@
 import { EXAM_STATUS } from '#config/constants.js';
+import { Board } from '#modules/boards/board.model.js';
+import { withPlatformScope } from '#modules/organisations/platform-scope.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import { questionBankForScope } from '#modules/questions/question.model.js';
 import { Subject } from '#modules/subjects/subject.model.js';
@@ -55,7 +57,11 @@ export async function assertSubjectsUsable(subjectIds) {
 export function assertPaperMatchesSubjects(questions, subjectIds) {
   const allowed = new Set(subjectIds.map((subjectId) => String(subjectId._id ?? subjectId)));
   const outside = questions
-    .filter((question) => question.source !== 'global' && !allowed.has(String(question.subjectId?._id ?? question.subjectId)))
+    .filter(
+      (question) =>
+        question.source !== 'global' &&
+        !allowed.has(String(question.subjectId?._id ?? question.subjectId)),
+    )
     .map((question) => question.id);
 
   if (outside.length > 0) {
@@ -77,7 +83,8 @@ export function assertPaperMatchesClasses(questions, classIds) {
   const outside = questions
     .filter(
       (question) =>
-        question.source !== 'global' && !(question.classIds ?? []).some((classId) => allowed.has(String(classId._id ?? classId))),
+        question.source !== 'global' &&
+        !(question.classIds ?? []).some((classId) => allowed.has(String(classId._id ?? classId))),
     )
     .map((question) => question.id);
 
@@ -85,6 +92,38 @@ export function assertPaperMatchesClasses(questions, classIds) {
     throw ApiError.badRequest("Some questions are not tagged with any of this exam's classes", {
       code: 'QUESTION_CLASS_MISMATCH',
       details: { questionIds: outside },
+    });
+  }
+}
+
+export function selectedBoardIds(paper) {
+  return paper.boardIds ?? (paper.boardId ? [paper.boardId] : []);
+}
+
+export async function assertPaperMatchesBoard(questions, boardIds) {
+  if (!boardIds.length || !questions.length) return;
+
+  const localIds = new Set(boardIds.map(String));
+  let globalIds = new Set();
+  if (questions.some((question) => question.source === 'global')) {
+    const boards = await Board.find({ _id: { $in: boardIds } })
+      .select('code')
+      .lean();
+    const globalBoards = await withPlatformScope(() =>
+      Board.find({ code: { $in: boards.map((board) => board.code) }, isActive: true })
+        .select('_id')
+        .lean(),
+    );
+    globalIds = new Set(globalBoards.map((board) => String(board._id)));
+  }
+  const outside = questions.filter((question) => {
+    const allowed = question.source === 'global' ? globalIds : localIds;
+    return !(question.boardIds ?? []).some((id) => allowed.has(String(id)));
+  });
+  if (outside.length) {
+    throw ApiError.badRequest("Some questions do not match this exam's board", {
+      code: 'QUESTION_BOARD_MISMATCH',
+      details: { questionIds: outside.map((question) => String(question._id ?? question.id)) },
     });
   }
 }
@@ -105,7 +144,9 @@ export async function preparePaperQuestions(exam, entries) {
     });
   }
 
-  const found = await questionBankForScope().find({ _id: { $in: ids } }).select('subjectId classIds isActive');
+  const found = await questionBankForScope()
+    .find({ _id: { $in: ids } })
+    .select('subjectId classIds boardIds isActive');
   const foundIds = new Set(found.map((question) => question.id));
   const missing = ids.filter((questionId) => !foundIds.has(questionId));
   const inactive = found.filter((question) => !question.isActive).map((question) => question.id);
@@ -119,5 +160,8 @@ export async function preparePaperQuestions(exam, entries) {
 
   assertPaperMatchesSubjects(found, exam.subjectIds);
   assertPaperMatchesClasses(found, exam.classIds);
-  return saveGlobalCopies(exam, entries);
+  await assertPaperMatchesBoard(found, selectedBoardIds(exam));
+  return saveGlobalCopies(exam, entries, (questions) =>
+    assertPaperMatchesBoard(questions, selectedBoardIds(exam)),
+  );
 }

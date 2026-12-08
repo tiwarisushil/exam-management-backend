@@ -39,13 +39,15 @@ export async function listQuestions(query, user) {
     search,
     classId,
     boardId,
+    boardIds,
     topicId,
   } = query;
 
   const filter = { ...readScope(user, query.subjectId) };
   if (type) filter.type = type;
   if (classId) filter.classIds = toObjectId(classId);
-  if (boardId) filter.boardIds = toObjectId(boardId);
+  if (boardIds?.length) filter.boardIds = { $in: boardIds.map(toObjectId) };
+  else if (boardId) filter.boardIds = toObjectId(boardId);
   if (topicId) filter.topicIds = toObjectId(topicId);
   if (difficulty) filter.difficulty = difficulty;
   if (tag) filter.tags = tag.toLowerCase();
@@ -67,7 +69,8 @@ export async function listQuestions(query, user) {
   const { skip } = toMongoPagination({ page, limit });
 
   const [items, total] = await Promise.all([
-    questionBankForScope().find(filter)
+    questionBankForScope()
+      .find(filter)
       .sort(sort ?? '-createdAt')
       .skip(skip)
       .limit(limit)
@@ -84,7 +87,8 @@ export async function listQuestions(query, user) {
 }
 
 export async function getQuestion(id, user) {
-  const question = await questionBankForScope().findById(id)
+  const question = await questionBankForScope()
+    .findById(id)
     .select('+correctAnswer +explanation')
     .populate('subjectId', 'code name')
     .populate('classIds', 'code name')
@@ -238,11 +242,15 @@ export async function purgeQuestion(question) {
     includeDeleted: true,
   });
   const platformDrafts = inPlatformScope()
-    ? await MockExam.countDocuments({ 'questions.questionId': question._id, status: 'draft' })
-      .setOptions({ includeDeleted: true })
+    ? await MockExam.countDocuments({
+        'questions.questionId': question._id,
+        status: 'draft',
+      }).setOptions({ includeDeleted: true })
     : 0;
   if (platformDrafts > 0) {
-    throw ApiError.conflict('Remove this question from platform mock drafts first', { code: 'QUESTION_IN_USE' });
+    throw ApiError.conflict('Remove this question from platform mock drafts first', {
+      code: 'QUESTION_IN_USE',
+    });
   }
   if (exams > 0) {
     const used = exams === 1 ? '1 exam paper uses' : `${exams} exam papers use`;
@@ -403,7 +411,11 @@ function subjectIdOf(question) {
 function toResponse(question, { includeAnswer }) {
   const json = question.toJSON();
   return includeAnswer
-    ? { ...json, correctAnswer: question.correctAnswer, explanation: question.explanation?.toObject() }
+    ? {
+        ...json,
+        correctAnswer: question.correctAnswer,
+        explanation: question.explanation?.toObject(),
+      }
     : json;
 }
 

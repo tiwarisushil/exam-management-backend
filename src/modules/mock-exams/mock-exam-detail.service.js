@@ -1,3 +1,4 @@
+import { subjectQuestionTargetCheck } from '#modules/exams/subject-question-targets.js';
 import { resolveMarks, totalMarksOf } from '#modules/exams/marking.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
@@ -9,6 +10,8 @@ import { ApiError } from '#utils/api-error.js';
 export async function getMockExam(id, { paperExport = false } = {}) {
   const mockExam = await MockExam.findOne({ _id: id, ownerId: { $exists: false } })
     .populate('subjectIds', 'code name isActive')
+    .populate('boardId', 'code name isActive')
+    .populate('boardIds', 'code name isActive')
     .populate('classIds', 'code name isActive')
     .populate('createdBy', 'fullName')
     .populate('updatedBy', 'fullName');
@@ -32,7 +35,7 @@ async function toMockExamDetail(mockExam) {
       .sort((a, b) => a.order - b.order)
       .map((entry) => {
         const question = byId.get(String(entry.questionId));
-        const effective = resolveMarks(mockExam.markingScheme, section, entry);
+        const effective = resolveMarks(mockExam.markingScheme, section, entry, mockExam);
         return {
           questionId: String(entry.globalQuestionId ?? entry.questionId),
           ...(entry.globalQuestionId ? { source: 'global' } : {}),
@@ -93,8 +96,8 @@ function summarizePaper(sections) {
  * Paper completeness only — mock exams are practice papers students can start
  * any time after publish, so schedule window checks do not apply.
  */
-export async function getPublishReadiness(mockExam) {
-  const questions = await paperQuestions(mockExam);
+export async function getPublishReadiness(mockExam, paper) {
+  const questions = paper ?? (await paperQuestions(mockExam));
   const inactive = questions.filter((question) => !question.isActive).length;
   const missing = mockExam.questions.length - questions.length;
   const emptySections = mockExam.sections.filter(
@@ -102,6 +105,9 @@ export async function getPublishReadiness(mockExam) {
   ).length;
 
   const checks = [
+    ...(mockExam.subjectQuestionTargets?.length
+      ? [subjectQuestionTargetCheck(mockExam.subjectQuestionTargets, questions)]
+      : []),
     {
       code: 'HAS_QUESTIONS',
       label: 'The paper has at least one question',
@@ -120,7 +126,8 @@ export async function getPublishReadiness(mockExam) {
     {
       code: 'MARKS_POSITIVE',
       label: 'The paper is worth more than zero marks',
-      passed: totalMarksOf(mockExam.markingScheme, mockExam.sections, mockExam.questions) > 0,
+      passed:
+        totalMarksOf(mockExam.markingScheme, mockExam.sections, mockExam.questions, mockExam) > 0,
     },
     {
       code: 'HAS_DURATION',

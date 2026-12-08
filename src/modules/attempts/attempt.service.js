@@ -21,7 +21,7 @@ import {
 } from '#modules/attempts/attempt-redis.js';
 import { AttemptAnswer } from '#modules/attempts/attempt-answer.model.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
-import { shuffleCopy } from '#modules/attempts/shuffle.js';
+import { orderQuestionsBySection, shuffleCopy } from '#modules/attempts/shuffle.js';
 import * as applicationService from '#modules/exams/exam-application.service.js';
 import { studentAssignmentGroups } from '#modules/classes/student-placement.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
@@ -156,7 +156,13 @@ export async function listMine(user) {
     });
     item.locked = access !== 'available';
     if (item.locked) item.canRetake = false;
-    if (student.role === ROLES.INDIVIDUAL) item.price = mock.price;
+    if (student.role === ROLES.INDIVIDUAL) {
+      item.price = mock.price;
+      item.canPreview =
+        !item.locked &&
+        String(mock.ownerId) === String(student._id) &&
+        [ATTEMPT_STATUS.SUBMITTED, ATTEMPT_STATUS.GRADED].includes(stats?.latest?.status);
+    }
     return [item];
   });
 
@@ -304,6 +310,7 @@ export async function getPaper(attemptId, user) {
   if (paper.settings?.shuffleQuestions) {
     questions = shuffleCopy(questions, `${attempt.shuffleSeed}:q`);
   }
+  questions = orderQuestionsBySection(questions, paper.sections);
   if (paper.settings?.shuffleOptions) {
     questions = questions.map((question) => {
       if (!question.options?.length || question.optionsInImage) return question;

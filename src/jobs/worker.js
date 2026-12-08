@@ -7,7 +7,6 @@ import { QUEUES } from '#config/constants.js';
 import { closeInfrastructure, initInfrastructure } from '#loaders/index.js';
 import { bullConnection, queuePrefix } from '#jobs/connection.js';
 import { startAttemptRecovery } from '#jobs/attempt-recovery.js';
-import { startLocalMediaCleanup } from '#jobs/local-media-cleanup.js';
 import { answerFlushProcessor } from '#jobs/processors/answer-flush.processor.js';
 import { gradingProcessor } from '#jobs/processors/grading.processor.js';
 import { resultPublishProcessor } from '#jobs/processors/result-publish.processor.js';
@@ -54,7 +53,7 @@ async function bootstrap() {
 
   log.info({ queues: definitions.map((d) => d.name) }, 'Workers started');
 
-  registerShutdownHandlers(workers, [startAttemptRecovery(), startLocalMediaCleanup()]);
+  registerShutdownHandlers(workers, [startAttemptRecovery()]);
 }
 
 function registerShutdownHandlers(workers, stopMaintenance) {

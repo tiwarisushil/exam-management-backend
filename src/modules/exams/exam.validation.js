@@ -1,3 +1,4 @@
+import { subjectQuestionTargetsInput } from '#modules/exams/subject-question-targets.js';
 import { examInstructionsSchema } from '#modules/exams/exam-instructions.validation.js';
 import { z } from 'zod';
 
@@ -24,6 +25,9 @@ export const createExamSchema = z
     title: z.string().trim().min(3).max(200),
     description: examInstructionsSchema.optional(),
     subjectIds: z.array(objectIdSchema).min(1, 'Pick at least one subject').max(20),
+    subjectQuestionTargets: subjectQuestionTargetsInput,
+    boardId: objectIdSchema.nullable().optional(),
+    boardIds: z.array(objectIdSchema).max(30).optional(),
     classIds: z.array(objectIdSchema).max(30).default([]),
     scheduleStart: z.coerce.date(),
     scheduleEnd: z.coerce.date(),
@@ -37,6 +41,9 @@ export const updateExamSchema = z
     title: z.string().trim().min(3).max(200),
     description: examInstructionsSchema,
     subjectIds: z.array(objectIdSchema).min(1).max(20),
+    subjectQuestionTargets: subjectQuestionTargetsInput,
+    boardId: objectIdSchema.nullable(),
+    boardIds: z.array(objectIdSchema).max(30).optional(),
     classIds: z.array(objectIdSchema).max(30),
     scheduleStart: z.coerce.date(),
     scheduleEnd: z.coerce.date(),
@@ -57,7 +64,9 @@ const marksValue = z.number().min(0).max(100);
  *   question -> marks / negativeMarks on each question
  */
 export const setExamPaperSchema = z.object({
-  markingScheme: z.enum(Object.values(MARKING_SCHEMES)),
+  markingScheme: z.enum([MARKING_SCHEMES.PAPER, MARKING_SCHEMES.SECTION]),
+  marksPerQuestion: marksValue.optional(),
+  negativeMarksPerQuestion: marksValue.optional(),
   sections: z
     .array(
       z.object({
@@ -91,6 +100,7 @@ export const listExamsQuerySchema = paginationQuerySchema.extend({
   status: z.enum(Object.values(EXAM_STATUS)).optional(),
   subjectId: objectIdSchema.optional(),
   classId: objectIdSchema.optional(),
+  boardId: objectIdSchema.optional(),
   search: z.string().trim().max(200).optional(),
 });
 

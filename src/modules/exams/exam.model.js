@@ -1,3 +1,4 @@
+import { subjectQuestionTargetsField } from '#modules/exams/subject-question-targets.js';
 import { Schema } from 'mongoose';
 import { tenantModel } from '#modules/organisations/tenant-model.js';
 
@@ -48,7 +49,10 @@ const examSchema = new Schema(
     title: { type: String, required: true, trim: true, maxlength: 200 },
     description: { type: String, trim: true, maxlength: 20000 },
     subjectIds: [{ type: Schema.Types.ObjectId, ref: 'Subject' }],
+    subjectQuestionTargets: subjectQuestionTargetsField,
     // Target classes. When set, every paper question must share at least one.
+    boardIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Board' }], default: undefined },
+    boardId: { type: Schema.Types.ObjectId, ref: 'Board', default: null },
     classIds: [{ type: Schema.Types.ObjectId, ref: 'SchoolClass' }],
 
     scheduleStart: { type: Date, required: true },
@@ -58,6 +62,8 @@ const examSchema = new Schema(
     settings: { type: examSettingsSchema, default: () => ({}) },
 
     // Exactly one scheme decides every question's marks in this paper.
+    marksPerQuestion: { type: Number, min: 0, max: 100 },
+    negativeMarksPerQuestion: { type: Number, min: 0, max: 100 },
     markingScheme: {
       type: String,
       enum: Object.values(MARKING_SCHEMES),

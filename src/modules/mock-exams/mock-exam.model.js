@@ -1,3 +1,4 @@
+import { subjectQuestionTargetsField } from '#modules/exams/subject-question-targets.js';
 import { Schema } from 'mongoose';
 import { tenantModel } from '#modules/organisations/tenant-model.js';
 
@@ -45,7 +46,13 @@ const mockExamSchema = new Schema(
     generationSignature: { type: String, immutable: true, select: false },
     planIds: [{ type: Schema.Types.ObjectId, ref: 'Plan' }],
     price: {
-      type: new Schema({ amountMinor: { type: Number, required: true }, currency: { type: String, required: true } }, { _id: false }),
+      type: new Schema(
+        {
+          amountMinor: { type: Number, required: true },
+          currency: { type: String, required: true },
+        },
+        { _id: false },
+      ),
       default: null,
     },
     organisationAudience: {
@@ -53,18 +60,21 @@ const mockExamSchema = new Schema(
       classIds: [{ type: Schema.Types.ObjectId, ref: 'SchoolClass' }],
     },
     eligibility: {
-      batchIds: [Schema.Types.ObjectId],
-      courseIds: [Schema.Types.ObjectId],
       classIds: [Schema.Types.ObjectId],
       boardIds: [Schema.Types.ObjectId],
     },
     description: { type: String, trim: true, maxlength: 20000 },
+    boardIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Board' }], default: undefined },
+    boardId: { type: Schema.Types.ObjectId, ref: 'Board', default: null },
     subjectIds: [{ type: Schema.Types.ObjectId, ref: 'Subject' }],
+    subjectQuestionTargets: subjectQuestionTargetsField,
     classIds: [{ type: Schema.Types.ObjectId, ref: 'SchoolClass' }],
 
     durationMinutes: { type: Number, required: true, min: 1, max: 600 },
 
     settings: { type: settingsSchema, default: () => ({}) },
+    marksPerQuestion: { type: Number, min: 0, max: 100 },
+    negativeMarksPerQuestion: { type: Number, min: 0, max: 100 },
     markingScheme: {
       type: String,
       enum: Object.values(MARKING_SCHEMES),
@@ -93,6 +103,7 @@ const mockExamSchema = new Schema(
 );
 
 toJsonPlugin(mockExamSchema);
+mockExamSchema.get('toJSON').schemaFieldsOnly = true;
 mockExamSchema.plugin(softDeletePlugin);
 
 mockExamSchema.index({ organisationId: 1, status: 1, listedOnLanding: 1, landingOrder: 1 });

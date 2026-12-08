@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { objectIdSchema } from '#utils/validators.js';
 
-/** An image already uploaded to ImageKit, referenced from a question or option. */
+/** An image already uploaded to S3, referenced from a question or option. */
 export const mediaItemSchema = z.object({
   url: z.string().url().max(1000),
   fileId: z.string().trim().min(1).max(100),

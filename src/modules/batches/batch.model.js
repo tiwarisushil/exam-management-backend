@@ -7,6 +7,7 @@ const schema = new Schema(
   {
     name: { type: String, trim: true, required: true, maxlength: 50 },
     revision: { type: Number, default: 0 },
+    classIds: [{ type: Schema.Types.ObjectId, ref: 'SchoolClass' }],
   },
   baseSchemaOptions,
 );

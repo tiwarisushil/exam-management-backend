@@ -20,11 +20,13 @@ const optionSchema = z.object({
 });
 
 const difficultySchema = z.enum(['easy', 'medium', 'hard']);
-const explanationSchema = z.object({
-  text: z.string().trim().max(4000).optional(),
-  html: z.string().trim().max(20_000).optional(),
-  media: z.array(mediaItemSchema).max(1).optional(),
-}).nullable();
+const explanationSchema = z
+  .object({
+    text: z.string().trim().max(4000).optional(),
+    html: z.string().trim().max(20_000).optional(),
+    media: z.array(mediaItemSchema).max(1).optional(),
+  })
+  .nullable();
 
 /** Marks are not part of a bank question; they are set per exam paper. */
 const classIdsSchema = z
@@ -120,6 +122,12 @@ export const listQuestionsQuerySchema = paginationQuerySchema.extend({
   sort: sortSchema(['createdAt', 'updatedAt', 'difficulty', 'type']),
   subjectId: objectIdSchema.optional(),
   boardId: objectIdSchema.optional(),
+  boardIds: z
+    .string()
+    .max(749)
+    .transform((value) => value.split(','))
+    .pipe(z.array(objectIdSchema).min(1).max(30))
+    .optional(),
   classId: objectIdSchema.optional(),
   topicId: objectIdSchema.optional(),
   type: z.enum(QUESTION_TYPE_VALUES).optional(),

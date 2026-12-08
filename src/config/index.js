@@ -1,4 +1,4 @@
-import { fileURLToPath } from 'node:url';
+
 
 import { env } from '#config/env.js';
 
@@ -76,51 +76,25 @@ function durationToSeconds(value) {
   return Number.parseInt(value, 10) * secondsPerUnit[value.slice(-1)];
 }
 
-/**
- * Image storage. ImageKit is the production design (planning-and-docs/08):
- * the API assigns the organisation folder and sends uploads to its CDN. The local driver keeps files on this
- * server's disk so images work in development without ImageKit keys; it does
- * not scale past one server and is refused in production.
- */
 function buildMediaConfig() {
-  const hasImageKit = Boolean(
-    env.IMAGEKIT_PRIVATE_KEY && env.IMAGEKIT_URL_ENDPOINT,
-  );
-  const isProduction = env.NODE_ENV === 'production';
-
-  let driver = env.MEDIA_DRIVER ?? (hasImageKit ? 'imagekit' : isProduction ? 'none' : 'local');
-  if (driver === 'imagekit' && !hasImageKit) driver = 'none';
-  if (driver === 'local' && isProduction) driver = 'none';
-
+  const enabled = Boolean(env.S3_MEDIA_BUCKET && env.AWS_REGION);
   const localPublicPath = `${env.API_PREFIX}/media/files`;
   const localMediaOrigin = env.MEDIA_PUBLIC_BASE_URL ?? `http://localhost:${env.PORT}`;
 
   return Object.freeze({
-    driver,
-    enabled: driver !== 'none',
-    privateKey: env.IMAGEKIT_PRIVATE_KEY,
-    urlEndpoint:
-      driver === 'local'
-        ? `${localMediaOrigin}${localPublicPath}`
-        : env.IMAGEKIT_URL_ENDPOINT,
-    uploadUrl: 'https://upload.imagekit.io/api/v1/files/upload',
-    folderRoot: '/exams/questions',
-    localDir: fileURLToPath(new URL('../../uploads/questions', import.meta.url)),
+    driver: enabled ? 's3' : 'none',
+    bucket: env.S3_MEDIA_BUCKET,
+    region: env.AWS_REGION,
+    enabled,
+    urlEndpoint: `${localMediaOrigin}${localPublicPath}`,
     logos: Object.freeze({
-      directory: fileURLToPath(new URL('../../uploads/logos', import.meta.url)),
       route: '/media/logos',
       urlEndpoint: `${localMediaOrigin}${env.API_PREFIX}/media/logos`,
       maxFileBytes: 10 * 1024 * 1024 - 1,
     }),
     localPublicPath,
     maxFileBytes: Math.round(env.MEDIA_MAX_FILE_MB * 1024 * 1024),
-    // SVG can carry script, so it is only accepted when served from ImageKit's
-    // separate origin, never from this API's origin.
-    allowedTypes: Object.freeze(
-      ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].concat(
-        driver === 'imagekit' ? ['image/svg+xml'] : [],
-      ),
-    ),
+    allowedTypes: Object.freeze(['image/jpeg', 'image/png', 'image/webp', 'image/gif']),
   });
 }
 

@@ -53,21 +53,9 @@ const envSchema = z.object({
   LOGIN_MAX_FAILED_ATTEMPTS: z.coerce.number().int().min(3).max(100).default(10),
   LOGIN_LOCK_SECONDS: z.coerce.number().int().min(30).max(86_400).default(900),
 
-  // ImageKit media storage (planning-and-docs/08). Optional: without it, image
-  // upload endpoints answer 503 MEDIA_NOT_CONFIGURED and text-only authoring still works.
-  IMAGEKIT_PUBLIC_KEY: z.string().min(1).optional(),
-  IMAGEKIT_PRIVATE_KEY: z.string().min(1).optional(),
-  IMAGEKIT_URL_ENDPOINT: z
-    .string()
-    .url()
-    .transform((value) => value.replace(/\/+$/, ''))
-    .optional(),
+  S3_MEDIA_BUCKET: z.string().trim().min(1).optional(),
+  AWS_REGION: z.string().trim().min(1).optional(),
   MEDIA_MAX_FILE_MB: z.coerce.number().positive().max(25).default(5),
-  // imagekit: browser uploads to ImageKit (production). local: files on this
-  // server's disk, for development without ImageKit keys; refused in production.
-  // Defaults to imagekit when keys are set, otherwise local outside production.
-  MEDIA_DRIVER: z.enum(['imagekit', 'local', 'none']).optional(),
-  // Public origin of this API, used to build local image URLs (local driver only).
   MEDIA_PUBLIC_BASE_URL: z
     .string()
     .url()

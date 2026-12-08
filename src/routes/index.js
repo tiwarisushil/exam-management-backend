@@ -18,7 +18,7 @@ import { boardRouter } from '#modules/boards/board.routes.js';
 import { classRouter } from '#modules/classes/class.routes.js';
 import { examRouter } from '#modules/exams/exam.routes.js';
 import { healthRouter } from '#modules/health/health.routes.js';
-import { localFilesRouter } from '#modules/media/local-storage.js';
+import { mediaFiles } from '#modules/media/s3-storage.js';
 import { mediaFilesRouter, mediaRouter } from '#modules/media/media.routes.js';
 import { landingList as mockExamLandingList } from '#modules/mock-exams/mock-exam.controller.js';
 import { globalBankRouter, individualAdminRouter, individualRouter } from '#modules/individuals/individual.routes.js';
@@ -48,7 +48,7 @@ apiRouter.use('/health', healthRouter);
 if (config.docs.enabled) apiRouter.use(config.docs.path, docsRouter);
 
 if (mediaFilesRouter) apiRouter.use('/media/files', mediaFilesRouter);
-apiRouter.use(config.media.logos.route, localFilesRouter(config.media.logos.directory));
+apiRouter.use(config.media.logos.route, mediaFiles('logos'));
 apiRouter.use('/saas', publicSaasRouter);
 platformRouter.use('/learning', individualAdminRouter);
 apiRouter.use('/platform', platformRouter);

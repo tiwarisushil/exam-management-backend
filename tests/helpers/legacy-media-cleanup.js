@@ -25,7 +25,7 @@ async function directories(directory) {
   }
 }
 
-export async function cleanOrphanedQuestionImages(directory = config.media.localDir) {
+export async function cleanOrphanedQuestionImages(directory) {
   const cutoff = Date.now() - 7 * DAY_MS;
   let removed = 0;
   for (const org of await directories(directory)) {
@@ -104,21 +104,3 @@ function ignoreMissingFile(error) {
   if (error.code !== 'ENOENT') throw error;
 }
 
-export function startLocalMediaCleanup() {
-  if (config.media.driver !== 'local') return () => {};
-
-  let running;
-  function run() {
-    running ??= cleanOrphanedQuestionImages()
-      .then((removed) => { if (removed) log.info({ removed }, 'Removed unused local question images'); })
-      .catch((err) => log.error({ err }, 'Could not clean local question images'))
-      .finally(() => { running = null; });
-  }
-
-  run();
-  const timer = setInterval(run, DAY_MS);
-  return async () => {
-    clearInterval(timer);
-    await running;
-  };
-}

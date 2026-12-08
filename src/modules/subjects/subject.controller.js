@@ -13,6 +13,17 @@ export const getById = asyncHandler(async (req, res) =>
   sendSuccess(res, await subjectService.getSubject(req.params.id)),
 );
 
+export const suggestions = asyncHandler(async (req, res) => {
+  const { items, total } = await subjectService.listSubjectSuggestions(req.query);
+  return sendSuccess(res, items, {
+    meta: paginationMeta({ page: req.query.page, limit: req.query.limit, total }),
+  });
+});
+
+export const join = asyncHandler(async (req, res) =>
+  sendSuccess(res, await subjectService.joinSubject(req.params.id)),
+);
+
 export const create = asyncHandler(async (req, res) =>
   sendCreated(res, await subjectService.createSubject(req.body)),
 );

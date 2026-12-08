@@ -3,7 +3,7 @@ import { config } from '#config/index.js';
 import { emailSchema, passwordSchema } from '#utils/validators.js';
 
 const localLogoPrefix = config.media.logos.urlEndpoint + '/';
-const localLogoPath = /^(?:platform|[a-f0-9]{24})\/[a-f0-9]{24}\.(?:jpg|png|webp|gif)$/;
+const localLogoPath = /^(?:platform|[a-f0-9]{24})\/(?:s3-)?[a-f0-9]{24}\.(?:jpg|png|webp|gif)$/;
 export const slug = z
   .string()
   .regex(/^[a-z][a-z0-9-]{0,47}$/)

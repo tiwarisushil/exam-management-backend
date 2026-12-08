@@ -12,7 +12,7 @@ export const mediaPaths = {
       tags: [TAG],
       summary: 'Whether image uploads are available',
       description:
-        'Requires `question:write`. `enabled` is false until ImageKit keys are configured; the editor then offers text only.',
+        'Requires `question:write`. `enabled` is false until the S3 bucket and region are configured; the editor then offers text only.',
       responses: {
         200: successResponse('Upload capability.', ref('MediaStatus')),
         ...commonErrors,

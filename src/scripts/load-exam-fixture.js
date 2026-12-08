@@ -10,7 +10,7 @@ import { Organisation, Plan } from '#modules/organisations/models.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
 import { publishExam } from '#modules/exams/exam-publish.service.js';
-import { Subject } from '#modules/subjects/subject.model.js';
+import { createSubject } from '#modules/subjects/subject.service.js';
 import { User } from '#modules/users/user.model.js';
 import { Question } from '#modules/questions/question.model.js';
 import { hashPassword } from '#utils/password.js';
@@ -54,9 +54,9 @@ try {
         await recordUsage(students.length);
       });
     }
-    const subject = await Subject.create({ code: 'LOAD', name: 'Load Test Mathematics' });
+    const subject = await createSubject({ code: 'LOAD', name: 'Load Test Mathematics' });
     const questions = await Question.insertMany(Array.from({ length: 30 }, (_, i) => ({
-      subjectId: subject._id,
+      subjectId: subject.id,
       type: QUESTION_TYPES.MCQ_SINGLE,
       stem: `<p>Question ${i + 1}. What is ${i + 10} plus 2?</p>`,
       stemText: `Question ${i + 1}. What is ${i + 10} plus 2?`,
@@ -68,7 +68,7 @@ try {
     const scheduleStart = new Date(Date.now() + 15_000);
     const exam = await Exam.create({
       title: 'Isolated 30-question load exam',
-      subjectIds: [subject._id],
+      subjectIds: [subject.id],
       scheduleStart, scheduleEnd: new Date(Date.now() + 3_600_000),
       durationMinutes: 40,
       sections: [{ _id: sectionId, title: 'Mathematics', marksPerQuestion: 1 }],

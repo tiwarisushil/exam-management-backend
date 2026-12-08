@@ -1,11 +1,20 @@
 import { ATTEMPT_SOURCE, EXAM_STATUS, REDIS_KEYS } from '#config/constants.js';
 import { getRedis } from '#loaders/redis.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
+import { assertPaperMatchesBoard, selectedBoardIds } from '#modules/exams/exam-rules.js';
 import { assertPaperUnchanged } from '#modules/exams/paper-questions.service.js';
 import { resolveMarks } from '#modules/exams/marking.js';
 import { getMockExam, getPublishReadiness } from '#modules/mock-exams/mock-exam-detail.service.js';
-import { paperQuestions, loadMockExam, toMockSettings } from '#modules/mock-exams/mock-exam-rules.js';
+import {
+  paperQuestions,
+  loadMockExam,
+  toMockSettings,
+} from '#modules/mock-exams/mock-exam-rules.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
+import {
+  loadQuestionSubjectSnapshots,
+  questionSubjectSnapshot,
+} from '#modules/exams/paper-questions.service.js';
 import { transaction } from '#utils/transaction.js';
 import { ApiError } from '#utils/api-error.js';
 import { createLogger } from '#utils/logger.js';
@@ -24,7 +33,8 @@ export async function publishMockExam(id, user) {
     });
   }
 
-  const readiness = await getPublishReadiness(mockExam);
+  const questions = await paperQuestions(mockExam, { answers: true });
+  const readiness = await getPublishReadiness(mockExam, questions);
   if (!readiness.ready) {
     throw ApiError.badRequest('The mock exam is not ready to publish', {
       code: 'MOCK_EXAM_NOT_READY',
@@ -32,13 +42,13 @@ export async function publishMockExam(id, user) {
     });
   }
 
-  const questions = await paperQuestions(mockExam, { answers: true });
-  if (questions.length !== mockExam.questions.length || questions.some((question) => !question.isActive)) {
-    throw ApiError.conflict('The questions changed while the paper was being published.', {
-      code: 'PAPER_CHANGED',
-    });
-  }
-  const { sections, paper, answerKey, totalMarks } = buildMockSnapshot(mockExam, questions);
+  await assertPaperMatchesBoard(questions, selectedBoardIds(mockExam));
+  const subjectSnapshots = await loadQuestionSubjectSnapshots(questions);
+  const { sections, paper, answerKey, totalMarks } = buildMockSnapshot(
+    mockExam,
+    questions,
+    subjectSnapshots,
+  );
 
   const latest = await MockExamSnapshot.findOne({ mockExamId: mockExam._id })
     .sort('-version')
@@ -67,7 +77,8 @@ export async function publishMockExam(id, user) {
 
   await transaction(async () => {
     const current = await loadMockExam(id);
-    if (current.status !== EXAM_STATUS.DRAFT) throw ApiError.conflict('Mock exam already published');
+    if (current.status !== EXAM_STATUS.DRAFT)
+      throw ApiError.conflict('Mock exam already published');
     assertPaperUnchanged(mockExam, current);
     current.status = EXAM_STATUS.PUBLISHED;
     current.snapshotVersion = version;
@@ -98,9 +109,12 @@ export async function unpublishMockExam(id, user) {
       sourceType: ATTEMPT_SOURCE.MOCK_EXAM,
     })
   ) {
-    throw ApiError.conflict('Students have already started this mock exam; it cannot be unpublished', {
-      code: 'MOCK_EXAM_HAS_ATTEMPTS',
-    });
+    throw ApiError.conflict(
+      'Students have already started this mock exam; it cannot be unpublished',
+      {
+        code: 'MOCK_EXAM_HAS_ATTEMPTS',
+      },
+    );
   }
 
   mockExam.status = EXAM_STATUS.DRAFT;
@@ -133,16 +147,11 @@ async function warmSnapshotCache(mockExam, version, { sections, paper, answerKey
   await getRedis()
     .multi()
     .set(REDIS_KEYS.mockExamSnapshot(mockExamId, version), JSON.stringify(studentPaper), 'EX', ttl)
-    .set(
-      REDIS_KEYS.mockExamAnswerKey(mockExamId, version),
-      JSON.stringify(answerKey),
-      'EX',
-      ttl,
-    )
+    .set(REDIS_KEYS.mockExamAnswerKey(mockExamId, version), JSON.stringify(answerKey), 'EX', ttl)
     .exec();
 }
 
-export function buildMockSnapshot(mockExam, questions) {
+export function buildMockSnapshot(mockExam, questions, subjectSnapshots = new Map()) {
   const byId = new Map(questions.map((question) => [String(question._id), question]));
   const sectionById = new Map(mockExam.sections.map((section) => [section.id, section]));
 
@@ -168,9 +177,11 @@ export function buildMockSnapshot(mockExam, questions) {
       mockExam.markingScheme,
       sectionById.get(String(entry.sectionId)),
       entry,
+      mockExam,
     );
     return {
       questionId: question._id,
+      ...questionSubjectSnapshot(question, subjectSnapshots),
       sectionId: entry.sectionId,
       order,
       type: question.type,

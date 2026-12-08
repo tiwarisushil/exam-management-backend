@@ -35,7 +35,7 @@ const tags = [
     name: 'Exam runtime',
     description: 'Student-facing attempt lifecycle. Critical path on exam day.',
   },
-  { name: 'Media', description: 'Image uploads for questions and options, stored on ImageKit.' },
+  { name: 'Media', description: 'Image uploads for questions and options, stored in S3.' },
   { name: 'Settings', description: 'Platform configuration such as enabled question types.' },
   { name: 'Admin dashboard', description: 'Cross-teacher metrics for administrators.' },
   {

@@ -3,10 +3,13 @@ import { ApiError } from '#utils/api-error.js';
 
 /**
  * The one place that decides a question's marks inside a paper. Grading,
- * snapshots and totals all go through `resolveMarks`, so the two schemes can
+ * snapshots and totals all go through `resolveMarks`, so the marking schemes can
  * never be mixed within a paper.
  */
-export function resolveMarks(scheme, section, entry) {
+export function resolveMarks(scheme, section, entry, paper) {
+  if (scheme === MARKING_SCHEMES.PAPER) {
+    return { marks: paper.marksPerQuestion, negativeMarks: paper.negativeMarksPerQuestion ?? 0 };
+  }
   if (scheme === MARKING_SCHEMES.QUESTION) {
     return { marks: entry.marks ?? 0, negativeMarks: entry.negativeMarks ?? 0 };
   }
@@ -21,10 +24,16 @@ export function resolveMarks(scheme, section, entry) {
  * store. Values that belong to the other scheme are dropped rather than kept
  * dormant, so switching schemes later cannot resurrect stale numbers.
  */
-export function normalizePaperMarking({ markingScheme, sections }) {
+export function normalizePaperMarking({ markingScheme, sections, marksPerQuestion, negativeMarksPerQuestion = 0 }) {
   const issues = [];
   const bySection = markingScheme === MARKING_SCHEMES.SECTION;
 
+  const whole = markingScheme === MARKING_SCHEMES.PAPER;
+  if (whole && marksPerQuestion == null) {
+    issues.push({ field: 'marksPerQuestion', message: 'Set marks per question' });
+  } else if (whole && negativeMarksPerQuestion > marksPerQuestion) {
+    issues.push({ field: 'negativeMarksPerQuestion', message: 'Penalty exceeds awarded marks' });
+  }
   const normalized = sections.map((section, sectionIndex) => {
     const base = {
       ...(section.id ? { id: section.id } : {}),
@@ -32,6 +41,9 @@ export function normalizePaperMarking({ markingScheme, sections }) {
       instructions: section.instructions,
     };
 
+    if (whole) {
+      return { ...base, questions: section.questions.map(({ questionId, source }) => ({ questionId, source })) };
+    }
     if (bySection) {
       const marks = section.marksPerQuestion;
       const negative = section.negativeMarksPerQuestion ?? 0;
@@ -92,11 +104,11 @@ export function normalizePaperMarking({ markingScheme, sections }) {
 }
 
 /** Sum of the marks every question in the paper can earn. */
-export function totalMarksOf(scheme, sections, questions) {
+export function totalMarksOf(scheme, sections, questions, paper) {
   const sectionById = new Map(sections.map((section) => [String(section._id), section]));
   return questions.reduce(
     (sum, entry) =>
-      sum + resolveMarks(scheme, sectionById.get(String(entry.sectionId)), entry).marks,
+      sum + resolveMarks(scheme, sectionById.get(String(entry.sectionId)), entry, paper).marks,
     0,
   );
 }

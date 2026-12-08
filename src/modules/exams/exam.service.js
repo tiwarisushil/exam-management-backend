@@ -1,8 +1,10 @@
+import { assertSubjectQuestionTargets } from '#modules/exams/subject-question-targets.js';
 import { Types } from 'mongoose';
 
 import { EXAM_STATUS, MARKING_SCHEMES, REDIS_KEYS } from '#config/constants.js';
 import { getRedis } from '#loaders/redis.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
+import { assertBoardsUsable } from '#modules/boards/board.service.js';
 import { assertClassesUsable } from '#modules/classes/class.service.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
 import { countAssignments } from '#modules/exams/exam-assignment.service.js';
@@ -10,6 +12,8 @@ import { getExam } from '#modules/exams/exam-detail.service.js';
 import {
   assertDurationFits,
   assertEditable,
+  assertPaperMatchesBoard,
+  selectedBoardIds,
   assertPaperMatchesClasses,
   assertPaperMatchesSubjects,
   assertSubjectsUsable,
@@ -33,12 +37,13 @@ const log = createLogger('exams');
 // ---------------------------------------------------------------- reads
 
 export async function listExams(query) {
-  const { page, limit, sort, status, subjectId, classId, search } = query;
+  const { page, limit, sort, status, subjectId, classId, boardId, search } = query;
 
   const filter = {};
   if (status) filter.status = status;
   if (subjectId) filter.subjectIds = subjectId;
   if (classId) filter.classIds = classId;
+  if (boardId) filter.$or = [{ boardIds: boardId }, { boardIds: { $exists: false }, boardId }];
   if (search) filter.title = { $regex: escapeRegex(search), $options: 'i' };
 
   const { skip } = toMongoPagination({ page, limit });
@@ -49,6 +54,8 @@ export async function listExams(query) {
       .skip(skip)
       .limit(limit)
       .populate('subjectIds', 'code name')
+      .populate('boardId', 'code name isActive')
+      .populate('boardIds', 'code name isActive')
       .populate('classIds', 'code name')
       .populate('createdBy', 'fullName'),
     Exam.countDocuments(filter),
@@ -72,13 +79,20 @@ export async function listExams(query) {
 // ---------------------------------------------------------------- writes
 
 export async function createExam(payload, user) {
+  assertSubjectQuestionTargets(payload.subjectIds, payload.subjectQuestionTargets);
   await assertSubjectsUsable(payload.subjectIds);
   await assertClassesUsable(payload.classIds);
+  const boardIds = await assertBoardsUsable(selectedBoardIds(payload));
   assertDurationFits(payload);
 
   const exam = await Exam.create({
     ...payload,
+    boardIds,
+    boardId: null,
     // Start every paper with one empty section so the builder has somewhere to add questions.
+    markingScheme: MARKING_SCHEMES.PAPER,
+    marksPerQuestion: 1,
+    negativeMarksPerQuestion: 0,
     sections: [{ title: 'Section A', marksPerQuestion: 1, negativeMarksPerQuestion: 0 }],
     createdBy: user.id,
     updatedBy: user.id,
@@ -91,6 +105,10 @@ export async function createExam(payload, user) {
 export async function updateExam(id, payload, user) {
   const exam = await loadExam(id);
   assertEditable(exam);
+  assertSubjectQuestionTargets(
+    payload.subjectIds ?? exam.subjectIds,
+    payload.subjectQuestionTargets ?? exam.subjectQuestionTargets,
+  );
 
   if (payload.subjectIds) {
     await assertSubjectsUsable(payload.subjectIds);
@@ -99,6 +117,16 @@ export async function updateExam(id, payload, user) {
   if (payload.classIds) {
     await assertClassesUsable(payload.classIds);
     assertPaperMatchesClasses(await paperQuestions(exam), payload.classIds);
+  }
+
+  if (payload.boardIds !== undefined || payload.boardId !== undefined) {
+    const existing = new Set(selectedBoardIds(exam).map(String));
+    const boardIds = [...new Set(selectedBoardIds(payload).map(String))];
+    await assertBoardsUsable(boardIds.filter((id) => !existing.has(id)));
+    if (boardIds.length !== existing.size || boardIds.some((id) => !existing.has(id))) {
+      await assertPaperMatchesBoard(await paperQuestions(exam), boardIds);
+    }
+    payload = { ...payload, boardIds, boardId: null };
   }
 
   const { settings, ...rest } = payload;
@@ -138,10 +166,14 @@ export async function setPaper(id, payload, user) {
 
     const globalCopies = await preparePaperQuestions(exam, entries);
     exam.markingScheme = payload.markingScheme;
+    const whole = payload.markingScheme === MARKING_SCHEMES.PAPER;
+    exam.marksPerQuestion = whole ? payload.marksPerQuestion : undefined;
+    exam.negativeMarksPerQuestion = whole ? (payload.negativeMarksPerQuestion ?? 0) : undefined;
     exam.sections = storedSections;
     exam.questions = sections.flatMap((section, sectionIndex) =>
       section.questions.map((entry, order) => ({
-        questionId: entry.source === 'global' ? globalCopies.get(entry.questionId) : entry.questionId,
+        questionId:
+          entry.source === 'global' ? globalCopies.get(entry.questionId) : entry.questionId,
         ...(entry.source === 'global' ? { globalQuestionId: entry.questionId } : {}),
         sectionId: storedSections[sectionIndex]._id,
         order,
@@ -150,7 +182,7 @@ export async function setPaper(id, payload, user) {
           : {}),
       })),
     );
-    exam.totalMarks = totalMarksOf(exam.markingScheme, exam.sections, exam.questions);
+    exam.totalMarks = totalMarksOf(exam.markingScheme, exam.sections, exam.questions, exam);
     exam.updatedBy = user.id;
     await exam.save();
   });

@@ -1,5 +1,5 @@
 import {
-  accountPlanInput, individualPlanInput, individualProfileSchema, optionInput, registrationSchema,
+  accountPlanInput, individualPlanInput, individualProfileSchema, registrationSchema,
 } from '#modules/individuals/individual.routes.js';
 import { practiceSchema } from '#modules/individuals/individual-practice.service.js';
 import { organisationMockAudienceSchema, platformMockMetadataSchema } from '#modules/mock-exams/mock-exam-metadata.js';
@@ -69,6 +69,7 @@ const entries = [
   ['patch', '/mock-exams/{id}/landing', 'Change public listing', landingVisibilitySchema],
   ['get', '/global-bank/curriculum', 'Read Global bank curriculum filters'],
   ['get', '/global-bank/questions', 'List active Global questions for paper authoring'],
+  ['get', '/global-bank/questions/{id}', 'Read one Global question with answer key'],
   ['patch', '/mock-exams/{id}/metadata', 'Update organisation mock batches and classes', organisationMockAudienceSchema],
   ['post', '/individual/auth/register', 'Create an Individual account and sign in', registrationSchema, true],
   ['post', '/individual/auth/login', 'Sign in as an Individual', loginSchema, true],
@@ -79,14 +80,12 @@ const entries = [
   ['patch', '/individual/academic-profile', 'Update Individual academic selections', individualProfileSchema],
   ['get', '/individual/practice/topics', 'List practice topics'],
   ['post', '/individual/practice', 'Generate a private practice mock', practiceSchema],
+  ['get', '/individual/practice/{id}/paper', 'Preview an owned practice paper'],
   ['get', '/individual/attempts/catalog', 'List eligible and plan-locked mocks'],
   ['get', '/platform/learning/accounts', 'List Individual accounts'],
   ['patch', '/platform/learning/accounts/{id}/plan', 'Assign or remove an Individual plan', accountPlanInput],
   ['get', '/platform/learning/curriculum', 'List platform curriculum'],
   ['get', '/platform/learning/workspace-user', 'Read the current platform administrator profile'],
-  ['get', '/platform/learning/academic-options', 'List batches and courses'],
-  ['post', '/platform/learning/academic-options', 'Create a batch or course', optionInput],
-  ['patch', '/platform/learning/academic-options/{id}', 'Edit a batch or course', optionInput.pick({ name: true, isActive: true }).partial()],
   ['get', '/platform/learning/plans', 'List Individual plans'],
   ['post', '/platform/learning/plans', 'Create an Individual plan', individualPlanInput],
   ['patch', '/platform/learning/plans/{id}', 'Edit an Individual plan', individualPlanInput.partial()],

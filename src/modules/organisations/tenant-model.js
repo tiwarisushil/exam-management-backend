@@ -1,11 +1,21 @@
 import { model, Schema } from 'mongoose';
 import { organisationId } from './context.js';
 
-function scopePipeline(stages, id, readsCollection = true) {
-  if (readsCollection) stages.unshift({ $match: { organisationId: id } });
+function scopePipeline(stages, id, readsCollection = true, readScope, lookupScopes = {}) {
+  if (readsCollection) stages.unshift({ $match: readScope?.(id) ?? { organisationId: id } });
   for (const stage of stages) {
-    if (stage.$lookup) scopePipeline((stage.$lookup.pipeline ??= []), id);
-    for (const branch of Object.values(stage.$facet ?? {})) scopePipeline(branch, id, false);
+    if (stage.$lookup) {
+      scopePipeline(
+        (stage.$lookup.pipeline ??= []),
+        id,
+        true,
+        lookupScopes[stage.$lookup.from],
+        lookupScopes,
+      );
+    }
+    for (const branch of Object.values(stage.$facet ?? {})) {
+      scopePipeline(branch, id, false, undefined, lookupScopes);
+    }
     if (stage.$out || stage.$merge || stage.$unionWith || stage.$graphLookup) {
       throw new Error('Unsupported cross-collection operation');
     }
@@ -25,7 +35,10 @@ function checkUpdate(update) {
 }
 
 // Academic collections always require a server-established organisation.
-export function tenantModel(name, schema, collection) {
+const collectionReadScopes = Object.create(null);
+const readOperations = new Set(['find', 'findOne', 'countDocuments', 'distinct']);
+
+export function tenantModel(name, schema, collection, { readScope } = {}) {
   schema.add({
     organisationId: { type: Schema.Types.ObjectId, required: true, immutable: true, index: true },
   });
@@ -62,7 +75,10 @@ export function tenantModel(name, schema, collection) {
     ],
     function () {
       checkUpdate(this.getUpdate());
-      this.where({ organisationId: organisationId() });
+      const id = organisationId();
+      const filter =
+        readOperations.has(this.op) && readScope ? readScope(id) : { organisationId: id };
+      this.and([filter]);
     },
   );
   schema.pre('bulkWrite', function (next, operations) {
@@ -78,7 +94,9 @@ export function tenantModel(name, schema, collection) {
     throw new Error('Unsupported tenant operation');
   });
   schema.pre('aggregate', function () {
-    scopePipeline(this.pipeline(), organisationId());
+    scopePipeline(this.pipeline(), organisationId(), true, readScope, collectionReadScopes);
   });
-  return model(name, schema, collection);
+  const scopedModel = model(name, schema, collection);
+  if (readScope) collectionReadScopes[scopedModel.collection.name] = readScope;
+  return scopedModel;
 }
