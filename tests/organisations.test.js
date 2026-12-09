@@ -25,26 +25,59 @@ describe('organisation boundaries', () => {
   it('provisions custom limits, externally settled prices and admin-selected expiry dates', async () => {
     const email = 'custom-pricing@example.test';
     await PlatformAdmin.create({ email, passwordHash: await hashPassword(PASSWORDS.valid) });
-    const login = await request(app).post(root + '/platform/login').send({ email, password: PASSWORDS.valid }).expect(200);
+    const login = await request(app)
+      .post(root + '/platform/login')
+      .send({ email, password: PASSWORDS.valid })
+      .expect(200);
     const auth = { authorization: 'Bearer ' + login.body.data.accessToken };
     const template = await Plan.create({
-      name: 'Negotiated', tier: 'custom', currency: 'INR', studentRate: 15, examRate: 35,
+      name: 'Negotiated',
+      tier: 'custom',
+      currency: 'INR',
+      studentRate: 15,
+      examRate: 35,
     });
     const today = new Date().toISOString().slice(0, 10);
-    for (const [slug, price, interval] of [['custom-priced', 12345, 'yearly'], ['custom-free', 0, 'monthly'], ['custom-unpriced', undefined, 'yearly']]) {
-      const customTerms = { examLimit: 1, studentLimit: 2, amountMinor: price, priceInterval: interval, expiresOn: today };
-      await request(app).post(root + '/platform/organisations').set(auth).send({
-        slug, name: slug, themeColor: '#224466', tagline: '', logoUrl: '', planId: template.id,
-        owner: { fullName: 'Test Owner', email, password: PASSWORDS.valid }, customTerms,
-      }).expect(201);
+    for (const [slug, price, interval] of [
+      ['custom-priced', 12345, 'yearly'],
+      ['custom-free', 0, 'monthly'],
+      ['custom-unpriced', undefined, 'yearly'],
+    ]) {
+      const customTerms = {
+        examLimit: 1,
+        studentLimit: 2,
+        amountMinor: price,
+        priceInterval: interval,
+        expiresOn: today,
+      };
+      await request(app)
+        .post(root + '/platform/organisations')
+        .set(auth)
+        .send({
+          slug,
+          name: slug,
+          themeColor: '#224466',
+          tagline: '',
+          logoUrl: '',
+          planId: template.id,
+          owner: { fullName: 'Test Owner', email, password: PASSWORDS.valid },
+          customTerms,
+        })
+        .expect(201);
       const org = await Organisation.findOne({ slug });
       assert.equal(org.subscription.expiresOn, today);
       assert.equal(org.subscription.priceInterval, interval);
       assert.equal(org.subscription.amountMinor, price);
       await withOrganisation(org.id, async () => {
         await transaction(() => recordUsage(2, 1));
-        await assert.rejects(transaction(() => recordUsage(1, 0)), { code: 'STUDENT_LIMIT_REACHED' });
-        await assert.rejects(transaction(() => recordUsage(0, 1)), { code: 'EXAM_LIMIT_REACHED' });
+        await assert.rejects(
+          transaction(() => recordUsage(1, 0)),
+          { code: 'STUDENT_LIMIT_REACHED' },
+        );
+        await assert.rejects(
+          transaction(() => recordUsage(0, 1)),
+          { code: 'EXAM_LIMIT_REACHED' },
+        );
         const bill = await billingSummary();
         assert.equal(bill.amountMinor, null);
         assert.equal(bill.price.externalSettlement, true);
@@ -55,8 +88,11 @@ describe('organisation boundaries', () => {
       await Organisation.updateOne({ _id: org._id }, { 'subscription.expiresOn': '2000-01-01' });
       const expired = await request(app).get(workspace).expect(403);
       assert.equal(expired.body.error.code, 'ORGANISATION_EXPIRED');
-      await request(app).patch(root + '/platform/organisations/' + slug).set(auth)
-        .send({ planId: template.id, customTerms }).expect(200);
+      await request(app)
+        .patch(root + '/platform/organisations/' + slug)
+        .set(auth)
+        .send({ planId: template.id, customTerms })
+        .expect(200);
       await request(app).get(workspace).expect(200);
     }
     assert.equal((await Plan.findById(template.id)).studentLimit, null);
@@ -95,7 +131,10 @@ describe('organisation boundaries', () => {
       .query({ page: 1, limit: 5, search: 'Second' })
       .set(superAuth)
       .expect(200);
-    assert.deepEqual(directory.body.data.map(({ slug }) => slug), ['second']);
+    assert.deepEqual(
+      directory.body.data.map(({ slug }) => slug),
+      ['second'],
+    );
     assert.deepEqual(directory.body.meta, { page: 1, limit: 5, total: 1, totalPages: 1 });
     const legacyDirectory = await request(app)
       .get(platform + '/organisations')
@@ -218,7 +257,10 @@ describe('organisation boundaries', () => {
       .get(other + '/users?role=student&batch=Year-2&sort=batch')
       .set(auth)
       .expect(200);
-    assert.deepEqual(batchMembers.body.data.map((item) => item.id), [studentId]);
+    assert.deepEqual(
+      batchMembers.body.data.map((item) => item.id),
+      [studentId],
+    );
     await request(app)
       .patch(other + '/users/' + created.body.data.id)
       .set(auth)
@@ -405,9 +447,16 @@ describe('organisation boundaries', () => {
     await request(app)
       .patch(platform + '/organisations/plan-school')
       .set(auth)
-      .send({ enabled: true, planId: custom._id, customTerms: {
-        studentLimit: 2, examLimit: 3, priceInterval: 'monthly', expiresOn: new Date().toISOString().slice(0, 10),
-      } })
+      .send({
+        enabled: true,
+        planId: custom._id,
+        customTerms: {
+          studentLimit: 2,
+          examLimit: 3,
+          priceInterval: 'monthly',
+          expiresOn: new Date().toISOString().slice(0, 10),
+        },
+      })
       .expect(200);
     const branding = await request(app)
       .get(path + '/branding')

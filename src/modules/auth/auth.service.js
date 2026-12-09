@@ -1,3 +1,4 @@
+import nodemailer from 'nodemailer';
 import { organisationId } from '#modules/organisations/context.js';
 import { config } from '#config/index.js';
 import { permissionsForRole } from '#config/permissions.js';
@@ -7,10 +8,7 @@ import {
   resetFailures,
   secondsUntilUnlock,
 } from '#modules/auth/login-attempt.store.js';
-import {
-  consumeResetToken,
-  issueResetToken,
-} from '#modules/auth/password-reset.store.js';
+import { consumeResetToken, issueResetToken } from '#modules/auth/password-reset.store.js';
 import {
   listSessions,
   newSessionId,
@@ -29,27 +27,37 @@ const log = createLogger('auth');
 /** Compared against when the email is unknown, so a miss takes as long as a wrong password. */
 const DUMMY_HASH = hashPassword('not-a-real-password');
 
-/**
- * Always returns a generic success payload (no email enumeration).
- * When a matching active student exists, a one-time token is stored in Redis.
- * Without SMTP, the reset URL is logged; non-production responses also include the token.
- */
+// Production recovery requires a configured mailbox. Development keeps the local preview.
 export async function forgotPassword({ email }, slug) {
   const generic = {
     message: 'If an account exists for that email, a reset link is ready.',
   };
-
-  const user = await User.findOne({ email }).select('role status');
-  if (!user || user.status !== USER_STATUS.ACTIVE) {
-    return generic;
+  const { smtpUrl, smtpFrom } = config.auth;
+  if ((config.isProduction || smtpUrl || smtpFrom) && !(smtpUrl && smtpFrom)) {
+    throw new ApiError(503, 'Password recovery is unavailable', { code: 'RECOVERY_UNAVAILABLE' });
   }
+
+  const user = await User.findOne({ email }).select('email status');
+  if (!user || user.status !== USER_STATUS.ACTIVE) return generic;
 
   const { token, expiresInSeconds } = await issueResetToken(user.id);
   const resetPath = `/${slug}/reset-password?token=${token}`;
   const resetUrl = `${config.auth.frontendUrl}${resetPath}`;
-  log.info({ userId: user.id, email, resetUrl, expiresInSeconds }, 'Password reset token issued');
-
-  if (config.isProduction) return generic;
+  if (smtpUrl) {
+    try {
+      const transport = nodemailer.createTransport({ url: smtpUrl, requireTLS: true });
+      await transport.sendMail({
+        from: smtpFrom,
+        to: user.email,
+        subject: 'Reset your exam account password',
+        text: `Open this link within ${expiresInSeconds / 60} minutes to reset your password:\n${resetUrl}`,
+      });
+    } catch {
+      // Mail errors may include message contents. Keep credentials out of logs.
+      log.error({ userId: user.id }, 'Password recovery email delivery failed');
+    }
+    return generic;
+  }
 
   return {
     ...generic,
@@ -124,7 +132,8 @@ export async function login({ email, password }, context = {}) {
  */
 export async function refresh(token, context = {}) {
   const claims = verifyRefreshToken(token);
-  if (claims.organisationId !== String(organisationId())) throw ApiError.unauthorized('Wrong organisation');
+  if (claims.organisationId !== String(organisationId()))
+    throw ApiError.unauthorized('Wrong organisation');
   const userId = claims.sub;
 
   // Using up the session is the one atomic step: of two requests presenting the same
@@ -190,7 +199,11 @@ async function issueTokens(user, { ip, userAgent } = {}) {
 
   return {
     accessToken: signAccessToken(claims),
-    refreshToken: signRefreshToken({ sub: claims.sub, sid: sessionId, organisationId: claims.organisationId }),
+    refreshToken: signRefreshToken({
+      sub: claims.sub,
+      sid: sessionId,
+      organisationId: claims.organisationId,
+    }),
     expiresIn: config.auth.accessTtl,
   };
 }

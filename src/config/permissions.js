@@ -96,6 +96,7 @@ export const ROLE_PERMISSIONS = Object.freeze({
     P.TOPIC_MANAGE,
     P.QUESTION_READ,
     P.QUESTION_WRITE,
+    P.MOCK_EXAM_MANAGE,
   ]),
 
   [ROLES.MODERATOR]: Object.freeze([

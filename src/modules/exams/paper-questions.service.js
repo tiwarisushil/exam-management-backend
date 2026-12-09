@@ -27,7 +27,8 @@ export async function loadQuestionSubjectSnapshots(questions) {
       ? withPlatformScope(() =>
           Subject.find({ _id: { $in: globalIds } })
             .select('code name')
-            .lean(),
+            .lean()
+            .exec(),
         )
       : [],
   ]);

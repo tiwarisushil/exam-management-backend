@@ -3,12 +3,12 @@ import { resolveMarks, totalMarksOf } from '#modules/exams/marking.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
 import { publishedPaperForExport } from '#modules/exams/paper-questions.service.js';
-import { paperQuestions, toMockExamAuthorView } from '#modules/mock-exams/mock-exam-rules.js';
+import { authorMockFilter, paperQuestions, toMockExamAuthorView } from '#modules/mock-exams/mock-exam-rules.js';
 import { ApiError } from '#utils/api-error.js';
 
 /** Full mock exam with the paper expanded by section, for the builder screens. */
-export async function getMockExam(id, { paperExport = false } = {}) {
-  const mockExam = await MockExam.findOne({ _id: id, ownerId: { $exists: false } })
+export async function getMockExam(id, { paperExport = false, user } = {}) {
+  const mockExam = await MockExam.findOne({ _id: id, ...authorMockFilter(user) })
     .populate('subjectIds', 'code name isActive')
     .populate('boardId', 'code name isActive')
     .populate('boardIds', 'code name isActive')

@@ -1,8 +1,14 @@
 import {
-  accountPlanInput, individualPlanInput, individualProfileSchema, registrationSchema,
+  accountPlanInput,
+  individualPlanInput,
+  individualProfileSchema,
+  registrationSchema,
 } from '#modules/individuals/individual.routes.js';
 import { practiceSchema } from '#modules/individuals/individual-practice.service.js';
-import { organisationMockAudienceSchema, platformMockMetadataSchema } from '#modules/mock-exams/mock-exam-metadata.js';
+import {
+  organisationMockAudienceSchema,
+  platformMockMetadataSchema,
+} from '#modules/mock-exams/mock-exam-metadata.js';
 import { jsonBody } from '#docs/zod-openapi.js';
 import {
   branding,
@@ -35,12 +41,18 @@ const entries = [
     'Edit branding, access or subscription',
     organisationUpdate,
   ],
+  ['get', '/admin/analytics', 'Read organisation analytics'],
+  ['get', '/platform/analytics/dashboard', 'Read platform totals and analytics drill-downs'],
   ['get', '/platform/analytics', 'Read organisation and usage totals'],
   ['post', '/platform/login', 'Sign in as a platform administrator', loginSchema, true],
   ['get', '/platform/organisations', 'List organisations and assigned subscription plans'],
   ['post', '/platform/organisations', 'Create an organisation and its administrator', creation],
   ['post', '/platform/organisations/logo', 'Upload a logo before creating an organisation'],
-  ['post', '/platform/organisations/{slug}/logo', 'Upload an organisation logo as a platform administrator'],
+  [
+    'post',
+    '/platform/organisations/{slug}/logo',
+    'Upload an organisation logo as a platform administrator',
+  ],
   ['get', '/platform/organisations/{slug}/billing', 'Read monthly organisation usage'],
   ['get', '/branding', 'Read public login branding', null, true],
   ['patch', '/branding', 'Edit organisation branding', branding.partial()],
@@ -70,27 +82,74 @@ const entries = [
   ['get', '/global-bank/curriculum', 'Read Global bank curriculum filters'],
   ['get', '/global-bank/questions', 'List active Global questions for paper authoring'],
   ['get', '/global-bank/questions/{id}', 'Read one Global question with answer key'],
-  ['patch', '/mock-exams/{id}/metadata', 'Update organisation mock batches and classes', organisationMockAudienceSchema],
-  ['post', '/individual/auth/register', 'Create an Individual account and sign in', registrationSchema, true],
+  [
+    'patch',
+    '/mock-exams/{id}/metadata',
+    'Update organisation mock batches and classes',
+    organisationMockAudienceSchema,
+  ],
+  [
+    'post',
+    '/individual/auth/register',
+    'Create an Individual account and sign in',
+    registrationSchema,
+    true,
+  ],
   ['post', '/individual/auth/login', 'Sign in as an Individual', loginSchema, true],
-  ['post', '/individual/auth/forgot-password', 'Request an Individual password reset', forgotPasswordSchema, true],
-  ['post', '/individual/auth/reset-password', 'Reset an Individual password', resetPasswordSchema, true],
+  [
+    'post',
+    '/individual/auth/forgot-password',
+    'Request an Individual password reset',
+    forgotPasswordSchema,
+    true,
+  ],
+  [
+    'post',
+    '/individual/auth/reset-password',
+    'Reset an Individual password',
+    resetPasswordSchema,
+    true,
+  ],
   ['get', '/individual/branding', 'Read Individual workspace branding', null, true],
   ['get', '/individual/curriculum', 'List active Individual academic options', null, true],
-  ['patch', '/individual/academic-profile', 'Update Individual academic selections', individualProfileSchema],
+  [
+    'patch',
+    '/individual/academic-profile',
+    'Update Individual academic selections',
+    individualProfileSchema,
+  ],
   ['get', '/individual/practice/topics', 'List practice topics'],
   ['post', '/individual/practice', 'Generate a private practice mock', practiceSchema],
   ['get', '/individual/practice/{id}/paper', 'Preview an owned practice paper'],
   ['get', '/individual/attempts/catalog', 'List eligible and plan-locked mocks'],
   ['get', '/platform/learning/accounts', 'List Individual accounts'],
-  ['patch', '/platform/learning/accounts/{id}/plan', 'Assign or remove an Individual plan', accountPlanInput],
+  [
+    'patch',
+    '/platform/learning/accounts/{id}/plan',
+    'Assign or remove an Individual plan',
+    accountPlanInput,
+  ],
   ['get', '/platform/learning/curriculum', 'List platform curriculum'],
   ['get', '/platform/learning/workspace-user', 'Read the current platform administrator profile'],
   ['get', '/platform/learning/plans', 'List Individual plans'],
   ['post', '/platform/learning/plans', 'Create an Individual plan', individualPlanInput],
-  ['patch', '/platform/learning/plans/{id}', 'Edit an Individual plan', individualPlanInput.partial()],
-  ['get', '/platform/learning/mock-exams/plans', 'List Individual plans that can tag a platform mock'],
-  ['patch', '/platform/learning/mock-exams/{id}/metadata', 'Update eligibility, plans and listed price', platformMockMetadataSchema],
+  [
+    'patch',
+    '/platform/learning/plans/{id}',
+    'Edit an Individual plan',
+    individualPlanInput.partial(),
+  ],
+  [
+    'get',
+    '/platform/learning/mock-exams/plans',
+    'List Individual plans that can tag a platform mock',
+  ],
+  [
+    'patch',
+    '/platform/learning/mock-exams/{id}/metadata',
+    'Update eligibility, plans and listed price',
+    platformMockMetadataSchema,
+  ],
   ['get', '/attempts/catalog', 'Read the exam catalogue'],
   ['get', '/attempts/results/mine', 'Read personal results'],
   ['post', '/attempts/applications/{examId}', 'Apply to an exam'],
@@ -121,10 +180,17 @@ export function scopedPaths(existing) {
       const individualPath = '/individual' + path;
       merged[individualPath] ??= structuredClone(operations);
     }
-    const authoring = /^\/(questions|subjects|classes|boards|topics|media|settings|recycle-bin|mock-exams)(\/|$)/.test(path);
+    const authoring =
+      /^\/(questions|subjects|classes|boards|topics|media|settings|recycle-bin|mock-exams)(\/|$)/.test(
+        path,
+      );
     const curriculumMetrics = /^\/admin\/(subjects|classes|boards)$/.test(path);
-    if (path === '/profile/classes' || path === '/profile/subjects' || curriculumMetrics ||
-      (authoring && path !== '/mock-exams/landing')) {
+    if (
+      path === '/profile/classes' ||
+      path === '/profile/subjects' ||
+      curriculumMetrics ||
+      (authoring && path !== '/mock-exams/landing')
+    ) {
       const platformPath = '/platform/learning' + path;
       merged[platformPath] ??= structuredClone(operations);
     }

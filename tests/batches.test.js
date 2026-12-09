@@ -76,6 +76,7 @@ describe('organisation batch management', () => {
     const paper = {
       title: 'Batch practice',
       subjectIds: [subject.id],
+      subjectQuestionTargets: [{ subjectId: subject.id, count: 1 }],
       scheduleStart,
       scheduleEnd: new Date(+scheduleStart + 3_600_000),
       durationMinutes: 20,
@@ -136,7 +137,10 @@ describe('organisation batch management', () => {
     const remaining = data(await request(app).get(path).set(auth).expect(expect(200)));
     assert.deepEqual(remaining, [{ name: 'Other group', studentCount: 2, activeStudentCount: 2 }]);
     await request(app).delete(path).query({ name: 'Other group' }).set(auth).expect(expect(204));
-    assert.equal(await User.countDocuments({ _id: { $in: [first.id, second.id] }, batch: { $exists: false } }), 2);
+    assert.equal(
+      await User.countDocuments({ _id: { $in: [first.id, second.id] }, batch: { $exists: false } }),
+      2,
+    );
   });
 
   it('paginates available students with search, batch and status filters', async () => {
@@ -278,25 +282,52 @@ describe('organisation batch management', () => {
     const eligible = (await createUser({ role: ROLES.STUDENT, classes: [b.id] })).user;
     const outsider = (await createUser({ role: ROLES.STUDENT })).user;
     const restricted = 'Multi-class test batch';
-    const created = data(await request(app).post(path).set(auth)
-      .send({ name: restricted, classIds: [a.id, b.id] }).expect(expect(201)));
+    const created = data(
+      await request(app)
+        .post(path)
+        .set(auth)
+        .send({ name: restricted, classIds: [a.id, b.id] })
+        .expect(expect(201)),
+    );
     assert.deepEqual(created.classIds, [a.id, b.id]);
-    const assign = (ids) => request(app).put(path + '/students').set(auth)
-      .query({ name: restricted }).send({ studentIds: ids });
+    const assign = (ids) =>
+      request(app)
+        .put(path + '/students')
+        .set(auth)
+        .query({ name: restricted })
+        .send({ studentIds: ids });
     await assign([eligible.id, outsider.id]).expect(expect(400));
     assert.notEqual((await User.findById(eligible.id)).batch, restricted);
     await assign([eligible.id]).expect(expect(200));
-    await request(app).patch(path).query({ name: restricted }).set(auth)
-      .send({ name: restricted, classIds: [a.id] }).expect(expect(409));
-    await request(app).patch(path).query({ name: restricted }).set(auth)
-      .send({ name: restricted, classIds: [b.id] }).expect(expect(200));
+    await request(app)
+      .patch(path)
+      .query({ name: restricted })
+      .set(auth)
+      .send({ name: restricted, classIds: [a.id] })
+      .expect(expect(409));
+    await request(app)
+      .patch(path)
+      .query({ name: restricted })
+      .set(auth)
+      .send({ name: restricted, classIds: [b.id] })
+      .expect(expect(200));
     const list = data(await request(app).get(path).set(auth).expect(expect(200)));
     assert.deepEqual(list.find(({ name }) => name === restricted).classIds, [b.id]);
-    await request(app).patch(prefix + '/users/' + eligible.id).set(auth)
-      .send({ classes: [] }).expect(expect(400));
-    await request(app).post(prefix + '/users').set(auth)
-      .send({ fullName: 'Outside learner', email: 'outside-restricted@exam.test', password: PASSWORDS.valid, role: 'student', batch: restricted })
+    await request(app)
+      .patch(prefix + '/users/' + eligible.id)
+      .set(auth)
+      .send({ classes: [] })
+      .expect(expect(400));
+    await request(app)
+      .post(prefix + '/users')
+      .set(auth)
+      .send({
+        fullName: 'Outside learner',
+        email: 'outside-restricted@exam.test',
+        password: PASSWORDS.valid,
+        role: 'student',
+        batch: restricted,
+      })
       .expect(expect(400));
   });
-
 });

@@ -14,10 +14,14 @@ const s3 = media.driver === 's3' ? new S3Client({ region: media.region }) : null
 
 async function storeImage(prefix, folder, name, buffer, type) {
   if (!s3) throw new ApiError(503, 'Configure S3 media storage before uploading');
-  await s3.send(new PutObjectCommand({
-    Bucket: media.bucket, Key: ['exam-media', prefix, folder, name].join('/'),
-    Body: buffer, ContentType: type,
-  }));
+  await s3.send(
+    new PutObjectCommand({
+      Bucket: media.bucket,
+      Key: ['exam-media', prefix, folder, name].join('/'),
+      Body: buffer,
+      ContentType: type,
+    }),
+  );
 }
 
 /** Magic-byte sniffing: the declared Content-Type alone is never trusted. */
@@ -93,14 +97,18 @@ export function mediaFiles(prefix) {
     const pattern = logos
       ? /^\/(?:platform|[a-f0-9]{24})\/s3-[a-f0-9]{24}\.(?:jpg|png|gif|webp)$/
       : /^\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\/s3-[a-f0-9]{24}-[a-z0-9-]+\.(?:jpg|png|gif|webp)$/;
-    router.get(pattern, async (req, res) => {
-      const command = new GetObjectCommand({
-        Bucket: media.bucket,
-        Key: 'exam-media/' + (logos ? 'logos' : 'questions') + req.path,
-      });
-      const url = await getSignedUrl(s3, command, { expiresIn: 300 });
-      res.set('Cache-Control', 'no-store').redirect(url);
-    });
+    router.get(
+      logos ? '/:owner/:fileName' : '/:organisation/:folder/:fileName',
+      async (req, res, next) => {
+        if (!pattern.test(req.path)) return next('route');
+        const command = new GetObjectCommand({
+          Bucket: media.bucket,
+          Key: 'exam-media/' + (logos ? 'logos' : 'questions') + req.path,
+        });
+        const url = await getSignedUrl(s3, command, { expiresIn: 300 });
+        res.set('Cache-Control', 'no-store').redirect(url);
+      },
+    );
   }
   return router;
 }

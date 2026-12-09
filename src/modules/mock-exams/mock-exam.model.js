@@ -6,6 +6,8 @@ import { EXAM_STATUS, MARKING_SCHEMES } from '#config/constants.js';
 import { baseSchemaOptions, toJsonPlugin } from '#utils/mongoose-plugins.js';
 import { softDeletePlugin } from '#utils/soft-delete.js';
 
+export const managedMockFilter = { ownerId: { $exists: false } };
+
 /**
  * Practice / mock papers. Separate collection from scheduled exams, but the
  * same question bank, section/marking rules, and publish/snapshot pattern.

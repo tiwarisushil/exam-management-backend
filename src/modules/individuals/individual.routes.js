@@ -19,7 +19,11 @@ import {
   getPlatformCurriculum,
   validateAcademicOptions,
 } from './individual-curriculum.js';
-import { generatePractice, practiceSchema, previewPractice } from './individual-practice.service.js';
+import {
+  generatePractice,
+  practiceSchema,
+  previewPractice,
+} from './individual-practice.service.js';
 import { mediaRouter } from '#modules/media/media.routes.js';
 import { platformMockExamRouter } from '#modules/mock-exams/mock-exam.routes.js';
 import { notificationRouter } from '#modules/notifications/notification.routes.js';
@@ -37,6 +41,7 @@ import { User } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
 import { paginationMeta, sendCreated, sendSuccess } from '#utils/api-response.js';
 import { toMongoPagination, paginationQuerySchema } from '#utils/pagination.js';
+import { escapeRegex } from '#utils/search.js';
 import { hashPassword } from '#utils/password.js';
 import { emailSchema, idParamSchema, objectIdSchema, passwordSchema } from '#utils/validators.js';
 
@@ -58,7 +63,7 @@ individualRouter.use((req, _res, next) => {
   return withPlatformScope(next);
 });
 individualRouter.get('/branding', contentLimiter, (_req, res) =>
-  sendSuccess(res, { name: 'Individual learning', themeColor: '#4f5fe8' }),
+  sendSuccess(res, { name: 'Individual learning', themeColor: '#ff9b60' }),
 );
 individualRouter.get('/curriculum', contentLimiter, async (_req, res) => {
   const { classes, boards } = await getPlatformCurriculum();
@@ -100,7 +105,10 @@ individualRouter.patch(
     for (const [field, value] of Object.entries(req.body))
       user.set('academicProfile.' + field, value);
     await user.save();
-    return sendSuccess(res, { classId: user.academicProfile.classId, boardId: user.academicProfile.boardId });
+    return sendSuccess(res, {
+      classId: user.academicProfile.classId,
+      boardId: user.academicProfile.boardId,
+    });
   },
 );
 individualRouter.get('/practice/topics', contentLimiter, async (_req, res) => {
@@ -113,8 +121,11 @@ individualRouter.post(
   validate({ body: practiceSchema }),
   async (req, res) => sendCreated(res, await generatePractice(req.body, req.user.id)),
 );
-individualRouter.get('/practice/:id/paper', contentLimiter, validate({ params: idParamSchema }), async (req, res) =>
-  sendSuccess(res, await previewPractice(req.params.id, req.user.id)),
+individualRouter.get(
+  '/practice/:id/paper',
+  contentLimiter,
+  validate({ params: idParamSchema }),
+  async (req, res) => sendSuccess(res, await previewPractice(req.params.id, req.user.id)),
 );
 individualRouter.use('/profile', contentLimiter, profileRouter);
 individualRouter.use('/notifications', contentLimiter, notificationRouter);
@@ -150,7 +161,9 @@ globalBankRouter.get(
       const copy = await PaperQuestionSnapshot.findOne({
         _id: req.query.copyId,
         sourceQuestionId: req.params.id,
-      }).select('+correctAnswer +explanation').lean();
+      })
+        .select('+correctAnswer +explanation')
+        .lean();
       if (!copy) throw ApiError.notFound('Paper question not found');
       return sendSuccess(res, {
         ...copy.content,
@@ -236,17 +249,24 @@ individualAdminRouter.patch(
 );
 individualAdminRouter.get(
   '/accounts',
-  validate({ query: paginationQuerySchema }),
+  validate({
+    query: paginationQuerySchema.extend({ search: z.string().trim().max(120).optional() }),
+  }),
   async (req, res) => {
-    const { page, limit } = req.query;
+    const { page, limit, search } = req.query;
     const { skip } = toMongoPagination({ page, limit });
-    const filter = { role: ROLES.INDIVIDUAL };
+    const filter = {
+      role: ROLES.INDIVIDUAL,
+      ...(search && { fullName: { $regex: escapeRegex(search), $options: 'i' } }),
+    };
     const [items, total] = await Promise.all([
       User.find(filter)
         .sort({ fullName: 1, _id: 1 })
         .skip(skip)
         .limit(limit)
-        .select('fullName email academicProfile.classId academicProfile.boardId individualPlanId')
+        .select(
+          'fullName email academicProfile.classId academicProfile.boardId individualPlanId createdAt',
+        )
         .lean(),
       User.countDocuments(filter),
     ]);

@@ -1,3 +1,4 @@
+import { pipeline } from 'node:stream/promises';
 import * as applicationService from '#modules/exams/exam-application.service.js';
 import * as assignmentService from '#modules/exams/exam-assignment.service.js';
 import * as detailService from '#modules/exams/exam-detail.service.js';
@@ -82,14 +83,10 @@ export const publishResults = asyncHandler(async (req, res) =>
 );
 
 export const exportResults = asyncHandler(async (req, res) => {
-  const { filename, csv } = await reportService.exportExamResultsCsv(
-    req.params.id,
-    req.query,
-    req.user,
-  );
+  const { filename, lines } = await reportService.exportExamResultsCsv(req.params.id, req.query);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-  return res.status(200).send(csv);
+  await pipeline(lines, res);
 });
 
 export const itemAnalysis = asyncHandler(async (req, res) =>

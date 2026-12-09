@@ -9,7 +9,7 @@ export const landingList = asyncHandler(async (_req, res) =>
 );
 
 export const list = asyncHandler(async (req, res) => {
-  const { items, total } = await mockExamService.listMockExams(req.query);
+  const { items, total } = await mockExamService.listMockExams(req.query, req.user);
   return sendSuccess(res, items, {
     meta: paginationMeta({ page: req.query.page, limit: req.query.limit, total }),
   });
@@ -18,7 +18,10 @@ export const list = asyncHandler(async (req, res) => {
 export const getById = asyncHandler(async (req, res) =>
   sendSuccess(
     res,
-    await detailService.getMockExam(req.params.id, { paperExport: req.query.view === 'paper' }),
+    await detailService.getMockExam(req.params.id, {
+      paperExport: req.query.view === 'paper',
+      user: req.user,
+    }),
   ),
 );
 

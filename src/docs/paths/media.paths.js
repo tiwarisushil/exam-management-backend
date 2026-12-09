@@ -24,7 +24,8 @@ export const mediaPaths = {
     post: {
       tags: [TAG],
       summary: 'Upload an image to this server',
-      description: 'Uploads use an authenticated organisation route. The server assigns the storage folder and validates the file bytes.',
+      description:
+        'Uploads use an authenticated organisation route. The server assigns the storage folder and validates the file bytes.',
       parameters: queryParams(uploadQuerySchema, {
         subjectId: 'Subject the image belongs to; teachers must be assigned to it.',
         fileName: 'Original file name, used only to make the stored name readable.',
@@ -50,7 +51,8 @@ export const mediaPaths = {
     get: {
       tags: [TAG],
       summary: 'Get single-use parameters to upload one image',
-      description: 'Uploads use an authenticated organisation route. The server assigns the storage folder and validates the file bytes.',
+      description:
+        'Uploads use an authenticated organisation route. The server assigns the storage folder and validates the file bytes.',
       parameters: queryParams(uploadAuthQuerySchema, {
         subjectId: 'Subject the image belongs to; files are stored under its folder.',
       }),
@@ -61,4 +63,35 @@ export const mediaPaths = {
       },
     },
   },
+};
+
+function mediaRedirect(summary, parameters) {
+  return {
+    get: {
+      tags: [TAG],
+      summary,
+      security: [],
+      parameters: parameters.map((name) => ({
+        name,
+        in: 'path',
+        required: true,
+        schema: { type: 'string' },
+      })),
+      responses: {
+        302: {
+          description: 'Redirect to the signed S3 URL, valid for five minutes.',
+          headers: { Location: { schema: { type: 'string', format: 'uri' } } },
+        },
+        404: { description: 'Unrecognized media path.' },
+      },
+    },
+  };
+}
+
+export const publicMediaPaths = {
+  '/media/files/{organisation}/{folder}/{fileName}': mediaRedirect(
+    'Read an uploaded question image',
+    ['organisation', 'folder', 'fileName'],
+  ),
+  '/media/logos/{owner}/{fileName}': mediaRedirect('Read an uploaded logo', ['owner', 'fileName']),
 };

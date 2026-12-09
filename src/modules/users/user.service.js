@@ -5,6 +5,7 @@ import { listSessions, revokeAllSessions } from '#modules/auth/refresh-session.s
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
 import { assertBatchAudience, reserveCustomBatches } from '#modules/batches/batch-catalog.js';
 import { assertClassesUsable } from '#modules/classes/class.service.js';
+import { assertBoardsUsable } from '#modules/boards/board.service.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
 import { legacyClassesByBatch } from '#modules/classes/student-placement.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
@@ -112,6 +113,8 @@ export async function createUser(payload) {
 
   const passwordHash = await hashPassword(payload.password);
   return transaction(async () => {
+    const boardId = payload.role === ROLES.STUDENT ? payload.boardId : undefined;
+    if (boardId) await assertBoardsUsable([boardId], 'boardId');
     let batch = payload.role === ROLES.STUDENT ? payload.batch || undefined : undefined;
     const legacy = (await legacyClassesByBatch([batch])).get(batch);
     if (legacy) {
@@ -128,6 +131,7 @@ export async function createUser(payload) {
       subjects: payload.role === ROLES.TEACHER ? (payload.subjects ?? []) : [],
       classes,
       batch,
+      ...(boardId && { academicProfile: { boardId } }),
     });
 
     if (isSeat(user)) await recordUsage(1);

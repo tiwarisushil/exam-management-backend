@@ -17,6 +17,7 @@ export const createUserSchema = z.object({
   subjects: z.array(objectIdSchema).max(50).optional(),
   classes: z.array(objectIdSchema).max(50).optional(),
   batch: z.string().trim().max(50).optional(),
+  boardId: objectIdSchema.optional(),
 });
 
 export const updateUserSchema = z

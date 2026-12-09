@@ -47,10 +47,7 @@ export const submit = asyncHandler(async (req, res) =>
 );
 
 export const integrityWarning = asyncHandler(async (req, res) =>
-  sendSuccess(
-    res,
-    await attemptService.recordIntegrityWarning(req.params.id, req.body, req.user),
-  ),
+  sendSuccess(res, await attemptService.recordIntegrityWarning(req.params.id, req.body, req.user)),
 );
 
 export const status = asyncHandler(async (req, res) =>

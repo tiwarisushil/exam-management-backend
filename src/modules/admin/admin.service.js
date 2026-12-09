@@ -19,7 +19,7 @@ export async function getOverview() {
   const thirtyDaysAgo = new Date(now.getTime() - 30 * DAY_MS);
   const trendStart = startOfWeek(new Date(now.getTime() - (TREND_WEEKS - 1) * 7 * DAY_MS));
 
-  const [users, teacherFacts, subjects, questions, trend, exams, upcoming, topTeachers] =
+  const [users, teacherFacts, subjects, questions, trend, exams, upcoming, openNow, topTeachers] =
     await Promise.all([
       User.aggregate([
         { $group: { _id: { role: '$role', status: '$status' }, count: { $sum: 1 } } },
@@ -34,6 +34,15 @@ export async function getOverview() {
         .limit(5)
         .select('title scheduleStart scheduleEnd durationMinutes totalMarks questions')
         .lean(),
+      Exam.find({
+        status: EXAM_STATUS.PUBLISHED,
+        scheduleStart: { $lte: now },
+        scheduleEnd: { $gt: now },
+      })
+        .sort('scheduleEnd _id')
+        .limit(5)
+        .select('title scheduleEnd')
+        .lean(),
       listTeacherMetrics({ page: 1, limit: 5, sort: 'questions' }),
     ]);
 
@@ -44,6 +53,11 @@ export async function getOverview() {
     subjects,
     questions: { ...questions, weeklyTrend: fillWeeks(trend, trendStart) },
     exams: {
+      openNow: openNow.map(({ _id, title, scheduleEnd }) => ({
+        id: String(_id),
+        title,
+        scheduleEnd,
+      })),
       byStatus: Object.fromEntries(
         Object.values(EXAM_STATUS).map((status) => [
           status,

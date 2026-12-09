@@ -28,7 +28,11 @@ import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
 import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import { answerFlushQueue, gradingQueue } from '#jobs/queues.js';
-import { assertMockAccess, mockAccess, resolveMockClasses } from '#modules/mock-exams/mock-exam-access.js';
+import {
+  assertMockAccess,
+  mockAccess,
+  resolveMockClasses,
+} from '#modules/mock-exams/mock-exam-access.js';
 import * as mockEnrolmentService from '#modules/mock-exams/mock-exam-enrolment.service.js';
 import { MockExamEnrolment } from '#modules/mock-exams/mock-exam-enrolment.model.js';
 import { toMockSettings } from '#modules/mock-exams/mock-exam-rules.js';
@@ -57,10 +61,7 @@ export async function listMine(user) {
   const groups = await studentAssignmentGroups(student);
 
   const assignmentFilter = {
-    $or: [
-      { studentId: student._id },
-      ...(groups.length ? [{ batch: { $in: groups } }] : []),
-    ],
+    $or: [{ studentId: student._id }, ...(groups.length ? [{ batch: { $in: groups } }] : [])],
   };
   const [assignments, enrolments, attemptedExamIds] = await Promise.all([
     ExamAssignment.find(assignmentFilter).select('examId').lean(),
@@ -68,7 +69,9 @@ export async function listMine(user) {
     ExamAttempt.distinct('examId', { studentId: student._id, examId: { $ne: null } }),
   ]);
 
-  const examIds = [...new Set([...assignments.map((row) => row.examId), ...attemptedExamIds].map(String))];
+  const examIds = [
+    ...new Set([...assignments.map((row) => row.examId), ...attemptedExamIds].map(String)),
+  ];
   const mockExamIds = [...new Set(enrolments.map((row) => String(row.mockExamId)))];
   if (!examIds.length && !mockExamIds.length) return { items: [] };
 
@@ -293,7 +296,8 @@ export async function startMockAttempt(mockExamId, user) {
       studentId: student._id,
       status: ATTEMPT_STATUS.IN_PROGRESS,
     });
-    if (raced && !isPastServerEnd(raced)) return serializeAttempt(raced, mockExam, ATTEMPT_SOURCE.MOCK_EXAM);
+    if (raced && !isPastServerEnd(raced))
+      return serializeAttempt(raced, mockExam, ATTEMPT_SOURCE.MOCK_EXAM);
     throw ApiError.conflict('Could not start the attempt; try again', { code: 'START_BUSY' });
   }
 
@@ -325,9 +329,16 @@ export async function getPaper(attemptId, user) {
     readLiveAnswers(attempt.id),
     AttemptAnswer.find({ attemptId: attempt.id }).select('questionId answer savedAt').lean(),
   ]);
-  const latest = new Map(stored.map((row) => [String(row.questionId), {
-    questionId: String(row.questionId), value: row.answer, savedAt: row.savedAt,
-  }]));
+  const latest = new Map(
+    stored.map((row) => [
+      String(row.questionId),
+      {
+        questionId: String(row.questionId),
+        value: row.answer,
+        savedAt: row.savedAt,
+      },
+    ]),
+  );
   for (const [questionId, payload] of Object.entries(live)) {
     const savedAt = new Date(payload.savedAt);
     if (!latest.has(questionId) || savedAt > latest.get(questionId).savedAt) {
@@ -471,23 +482,28 @@ export async function saveAnswers(attemptId, body, user) {
   }));
   const latestAllowed = Date.now() + 5 * 60_000;
   if (entries.some((entry) => entry.savedAt.getTime() > latestAllowed)) {
-    throw ApiError.badRequest('Answer timestamp is too far in the future', { code: 'INVALID_SAVED_AT' });
+    throw ApiError.badRequest('Answer timestamp is too far in the future', {
+      code: 'INVALID_SAVED_AT',
+    });
   }
   const changed = await writeLiveAnswers(
     attempt.id,
     entries,
     answerTtlSeconds(attempt.serverEndAt),
   );
-  if (changed < 0) throw ApiError.conflict('This attempt has already been submitted', {
-    code: 'ATTEMPT_NOT_IN_PROGRESS',
-  });
+  if (changed < 0)
+    throw ApiError.conflict('This attempt has already been submitted', {
+      code: 'ATTEMPT_NOT_IN_PROGRESS',
+    });
 
   if (changed > 0) {
-    await answerFlushQueue().add(
-      'flush',
-      { attemptId: attempt.id },
-      { delay: 5_000, deduplication: { id: attempt.id, ttl: 5_000 }, removeOnComplete: 100 },
-    ).catch((err) => log.warn({ err, attemptId }, 'Background answer flush could not be queued'));
+    await answerFlushQueue()
+      .add(
+        'flush',
+        { attemptId: attempt.id },
+        { delay: 5_000, deduplication: { id: attempt.id, ttl: 5_000 }, removeOnComplete: 100 },
+      )
+      .catch((err) => log.warn({ err, attemptId }, 'Background answer flush could not be queued'));
   }
 
   return {
@@ -511,7 +527,9 @@ export async function submitAttempt(attemptId, _body, user) {
   }
 
   if (attempt.status !== ATTEMPT_STATUS.IN_PROGRESS) {
-    throw ApiError.conflict('This attempt cannot be submitted', { code: 'ATTEMPT_NOT_IN_PROGRESS' });
+    throw ApiError.conflict('This attempt cannot be submitted', {
+      code: 'ATTEMPT_NOT_IN_PROGRESS',
+    });
   }
 
   // Late submit is allowed after serverEndAt so auto-submit / reconnect still works.
@@ -605,29 +623,37 @@ export async function flushAnswersToMongo(attemptId, { enqueueGrade = false } = 
     if (!payload.savedAt) return [];
     const savedAt = new Date(payload.savedAt);
     if (savedByQuestion.get(questionId) >= savedAt) return [];
-    return [{
-      filter: { attemptId: attempt._id, questionId },
-      fields: { examId: sourceId, answer: payload.value, savedAt, version: payload.version ?? 1 },
-    }];
+    return [
+      {
+        filter: { attemptId: attempt._id, questionId },
+        fields: { examId: sourceId, answer: payload.value, savedAt, version: payload.version ?? 1 },
+      },
+    ];
   });
 
   const firstWrites = entries.filter(({ filter }) => !savedByQuestion.has(filter.questionId));
   if (firstWrites.length) {
-    await AttemptAnswer.bulkWrite(firstWrites.map(({ filter, fields }) => ({
-      updateOne: {
-        filter,
-        update: { $setOnInsert: { ...fields, createdAt: new Date(), updatedAt: new Date() } },
-        upsert: true,
-      },
-    })), { ordered: false, timestamps: false });
+    await AttemptAnswer.bulkWrite(
+      firstWrites.map(({ filter, fields }) => ({
+        updateOne: {
+          filter,
+          update: { $setOnInsert: { ...fields, createdAt: new Date(), updatedAt: new Date() } },
+          upsert: true,
+        },
+      })),
+      { ordered: false, timestamps: false },
+    );
   }
   if (entries.length) {
-    await AttemptAnswer.bulkWrite(entries.map(({ filter, fields }) => ({
-      updateOne: {
-        filter: { ...filter, savedAt: { $lt: fields.savedAt } },
-        update: { $set: fields },
-      },
-    })), { ordered: false });
+    await AttemptAnswer.bulkWrite(
+      entries.map(({ filter, fields }) => ({
+        updateOne: {
+          filter: { ...filter, savedAt: { $lt: fields.savedAt } },
+          update: { $set: fields },
+        },
+      })),
+      { ordered: false },
+    );
   }
 
   if (enqueueGrade && attempt.status === ATTEMPT_STATUS.SUBMITTED) {
@@ -669,8 +695,14 @@ function loadQuestionIds(attempt) {
 }
 
 async function loadActiveStudent(userId) {
-  const student = await User.findById(userId).select('role status batch classes academicProfile individualPlanId');
-  if (!student || ![ROLES.STUDENT, ROLES.INDIVIDUAL].includes(student.role) || student.status !== USER_STATUS.ACTIVE) {
+  const student = await User.findById(userId).select(
+    'role status batch classes academicProfile individualPlanId',
+  );
+  if (
+    !student ||
+    ![ROLES.STUDENT, ROLES.INDIVIDUAL].includes(student.role) ||
+    student.status !== USER_STATUS.ACTIVE
+  ) {
     throw ApiError.forbidden('Only active students can take exams');
   }
   return student;
@@ -680,10 +712,7 @@ async function assertAssigned(examId, student) {
   const groups = await studentAssignmentGroups(student);
   const assigned = await ExamAssignment.exists({
     examId,
-    $or: [
-      { studentId: student._id },
-      ...(groups.length ? [{ batch: { $in: groups } }] : []),
-    ],
+    $or: [{ studentId: student._id }, ...(groups.length ? [{ batch: { $in: groups } }] : [])],
   });
   if (!assigned) {
     throw ApiError.forbidden('You are not assigned to this exam', { code: 'NOT_ASSIGNED' });
@@ -762,7 +791,12 @@ export async function enqueueAttemptGrading(attempt) {
     await answerFlushQueue().add(
       'flush-submit',
       { attemptId: attempt.id, enqueueGrade: true },
-      { jobId: `flush-submit-${attempt.id}`, priority: 1, removeOnComplete: true, removeOnFail: true },
+      {
+        jobId: `flush-submit-${attempt.id}`,
+        priority: 1,
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
     );
   } catch (err) {
     log.warn({ err, attemptId: attempt.id }, 'Submission saved; grading will be retried');

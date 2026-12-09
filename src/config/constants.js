@@ -77,14 +77,18 @@ export const QUEUES = Object.freeze({
 });
 
 export const REDIS_KEYS = Object.freeze({
-  refreshSession: (userId, sessionId) => `org:${organisationId()}:auth:refresh:${userId}:${sessionId}`,
+  refreshSession: (userId, sessionId) =>
+    `org:${organisationId()}:auth:refresh:${userId}:${sessionId}`,
   // The ids of one user's live sessions, so they can be listed and revoked without scanning Redis.
   userSessions: (userId) => `org:${organisationId()}:auth:sessions:${userId}`,
   examSnapshot: (examId, version) => `org:${organisationId()}:exam:snapshot:${examId}:v${version}`,
   // Kept under a separate key so the paper can be served without the key ever being read.
-  examAnswerKey: (examId, version) => `org:${organisationId()}:exam:answer-key:${examId}:v${version}`,
-  mockExamSnapshot: (mockExamId, version) => `org:${organisationId()}:mock-exam:snapshot:${mockExamId}:v${version}`,
-  mockExamAnswerKey: (mockExamId, version) => `org:${organisationId()}:mock-exam:answer-key:${mockExamId}:v${version}`,
+  examAnswerKey: (examId, version) =>
+    `org:${organisationId()}:exam:answer-key:${examId}:v${version}`,
+  mockExamSnapshot: (mockExamId, version) =>
+    `org:${organisationId()}:mock-exam:snapshot:${mockExamId}:v${version}`,
+  mockExamAnswerKey: (mockExamId, version) =>
+    `org:${organisationId()}:mock-exam:answer-key:${mockExamId}:v${version}`,
   attemptAnswers: (attemptId) => `org:${organisationId()}:attempt:answers:${attemptId}`,
   attemptLock: (attemptId) => `org:${organisationId()}:attempt:lock:${attemptId}`,
   startLock: (examId, userId) => `org:${organisationId()}:attempt:start:${examId}:${userId}`,

@@ -1,3 +1,4 @@
+import { platformAnalytics, platformAnalyticsQuery } from '#modules/admin/analytics.service.js';
 import express, { Router } from 'express';
 import { z } from 'zod';
 import { config } from '#config/index.js';
@@ -31,7 +32,9 @@ const publicFields = 'slug name tagline themeColor logoUrl';
 
 async function findOrganisation(slugValue) {
   if (!slug.safeParse(slugValue).success) throw ApiError.notFound('Organisation not found');
-  const org = await Organisation.findOne({ slug: slugValue }).select('slug enabled subscription.expiresOn').lean();
+  const org = await Organisation.findOne({ slug: slugValue })
+    .select('slug enabled subscription.expiresOn')
+    .lean();
   if (!org) throw ApiError.notFound('Organisation not found');
   return org;
 }
@@ -77,7 +80,9 @@ function snapshot(plan, customTerms) {
 async function provision({ owner, planId, customTerms, ...fields }, publicSignup = false) {
   const passwordHash = await hashPassword(owner.password);
   await transaction(async () => {
-    const plan = planId && (await Plan.findOne({ _id: planId, ...organisationPlans, ...(publicSignup && selfService) }));
+    const plan =
+      planId &&
+      (await Plan.findOne({ _id: planId, ...organisationPlans, ...(publicSignup && selfService) }));
     if (planId && !plan) throw ApiError.badRequest('Select a plan that is available');
     if (!plan) throw ApiError.badRequest('Select a subscription plan');
     const org = await Organisation.create({
@@ -203,7 +208,7 @@ platformRouter.get(
           .sort('slug')
           .skip(skip)
           .limit(paging.limit)
-          .select(publicFields + ' enabled subscription')
+          .select(publicFields + ' enabled subscription createdAt')
           .lean(),
         Organisation.countDocuments(filter),
       ]);
@@ -213,16 +218,14 @@ platformRouter.get(
     const rows = await Organisation.find(filter)
       .sort('slug')
       .limit(51)
-      .select(publicFields + ' enabled subscription')
+      .select(publicFields + ' enabled subscription createdAt')
       .lean();
     const items = rows.slice(0, 50);
     return sendSuccess(res, items, { meta: { next: rows.length > 50 ? items.at(-1).slug : null } });
   },
 );
-platformRouter.post(
-  '/organisations',
-  validate({ body: creation }),
-  async (req, res) => sendCreated(res, await provision(req.body)),
+platformRouter.post('/organisations', validate({ body: creation }), async (req, res) =>
+  sendCreated(res, await provision(req.body)),
 );
 platformRouter.get('/plans', async (req, res) =>
   sendSuccess(res, await Plan.find(organisationPlans).sort('tier name').select(planFields).lean()),
@@ -234,7 +237,11 @@ platformRouter.patch(
   '/plans/:id',
   validate({ params: z.object({ id: planSelection.shape.planId }), body: planInput }),
   async (req, res) => {
-    const plan = await Plan.findOneAndUpdate({ _id: req.params.id, ...organisationPlans }, { $set: req.body }, { new: true });
+    const plan = await Plan.findOneAndUpdate(
+      { _id: req.params.id, ...organisationPlans },
+      { $set: req.body },
+      { new: true },
+    );
     if (!plan) throw ApiError.notFound('Plan not found');
     return sendSuccess(res, plan);
   },
@@ -284,6 +291,12 @@ platformRouter.patch(
     return sendSuccess(res, { slug: req.organisation.slug });
   },
 );
+platformRouter.get(
+  '/analytics/dashboard',
+  validate({ query: platformAnalyticsQuery }),
+  async (req, res) => sendSuccess(res, await platformAnalytics(req.query)),
+);
+
 platformRouter.get('/analytics', async (req, res) => {
   const month = monthOf(new Date());
   const [totals] = await Organisation.aggregate([

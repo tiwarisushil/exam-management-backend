@@ -65,7 +65,8 @@ export async function writeLiveAnswers(attemptId, entries, ttlSeconds) {
 }
 
 export async function sealLiveAnswers(attemptId, serverEndAt) {
-  await getRedis().multi()
+  await getRedis()
+    .multi()
     .hset(REDIS_KEYS.attemptAnswers(attemptId), 'sealed', '1')
     .expire(REDIS_KEYS.attemptAnswers(attemptId), answerTtlSeconds(serverEndAt))
     .exec();

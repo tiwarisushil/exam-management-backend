@@ -66,7 +66,11 @@ describe('classes', () => {
       subjects: [math.id],
     });
     await user.updateOne({ $set: { classes: [ten._id] } });
-    const topic = await Topic.create({ subjectId: math.id, name: 'Prime numbers', createdBy: user.id });
+    const topic = await Topic.create({
+      subjectId: math.id,
+      name: 'Prime numbers',
+      createdBy: user.id,
+    });
     const board = await Board.create({ code: 'DEMO', name: 'Demo board' });
     const login = await request(app).post(`${prefix}/auth/login`).send({ email, password });
     const token = login.body.data.accessToken;
@@ -149,6 +153,7 @@ describe('classes', () => {
         .send({
           title: 'Class 10 mock',
           subjectIds: [math.id],
+          subjectQuestionTargets: [{ subjectId: math.id, count: 1 }],
           classIds: [ten.id],
           scheduleStart: start.toISOString(),
           scheduleEnd: new Date(start.getTime() + 2 * HOUR).toISOString(),

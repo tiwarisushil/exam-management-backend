@@ -24,7 +24,12 @@ export function resolveMarks(scheme, section, entry, paper) {
  * store. Values that belong to the other scheme are dropped rather than kept
  * dormant, so switching schemes later cannot resurrect stale numbers.
  */
-export function normalizePaperMarking({ markingScheme, sections, marksPerQuestion, negativeMarksPerQuestion = 0 }) {
+export function normalizePaperMarking({
+  markingScheme,
+  sections,
+  marksPerQuestion,
+  negativeMarksPerQuestion = 0,
+}) {
   const issues = [];
   const bySection = markingScheme === MARKING_SCHEMES.SECTION;
 
@@ -42,7 +47,10 @@ export function normalizePaperMarking({ markingScheme, sections, marksPerQuestio
     };
 
     if (whole) {
-      return { ...base, questions: section.questions.map(({ questionId, source }) => ({ questionId, source })) };
+      return {
+        ...base,
+        questions: section.questions.map(({ questionId, source }) => ({ questionId, source })),
+      };
     }
     if (bySection) {
       const marks = section.marksPerQuestion;
@@ -64,7 +72,10 @@ export function normalizePaperMarking({ markingScheme, sections, marksPerQuestio
         ...base,
         marksPerQuestion: marks ?? 0,
         negativeMarksPerQuestion: negative,
-        questions: section.questions.map(({ questionId, source }) => ({ questionId, ...(source ? { source } : {}) })),
+        questions: section.questions.map(({ questionId, source }) => ({
+          questionId,
+          ...(source ? { source } : {}),
+        })),
       };
     }
 

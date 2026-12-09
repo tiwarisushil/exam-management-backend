@@ -50,7 +50,11 @@ describe('admin: question type settings', () => {
     const admin = await login(ROLES.ADMIN);
     const math = await createSubject();
     const teacher = await login(ROLES.TEACHER, { subjects: [math.id] });
-    const topic = await Topic.create({ subjectId: math.id, name: 'General mathematics', createdBy: admin.user.id });
+    const topic = await Topic.create({
+      subjectId: math.id,
+      name: 'General mathematics',
+      createdBy: admin.user.id,
+    });
     const board = await Board.create({ code: 'DEMO', name: 'Demo board' });
     const schoolClass = await SchoolClass.create({ code: 'DEMO', name: 'Demo class' });
 

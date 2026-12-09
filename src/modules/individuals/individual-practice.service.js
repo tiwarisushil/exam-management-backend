@@ -33,7 +33,9 @@ export const practiceSchema = z.object({
     )
     .min(1)
     .max(100)
-    .optional(),
+    .describe(
+      'Provide one count for each subject represented by the selected topics. Counts must add up to the requested total of at most 100 questions.',
+    ),
   durationMinutes: z.number().int().min(1).max(600),
 });
 
@@ -72,14 +74,14 @@ export async function generatePractice(
   const topics = [...new Set(topicIds)].sort();
   const key = { ownerId, generationRequestId: requestId };
   const targets = subjectQuestionTargets
-    ?.slice()
+    .slice()
     .sort((a, b) => a.subjectId.localeCompare(b.subjectId));
   const signature = JSON.stringify([
     topics,
     difficulty,
     count,
     durationMinutes,
-    ...(targets ? [targets.map(({ subjectId, count }) => [subjectId, count])] : []),
+    targets.map(({ subjectId, count }) => [subjectId, count]),
   ]);
 
   async function existingMock() {
@@ -96,19 +98,17 @@ export async function generatePractice(
       const existing = await existingMock();
       if (existing) return existing;
       const selectedTopics = await validatePracticeTopics(topics);
-      if (targets) {
-        assertSubjectQuestionTargets(
-          selectedTopics.map(({ subjectId }) => subjectId),
-          targets,
+      assertSubjectQuestionTargets(
+        selectedTopics.map(({ subjectId }) => subjectId),
+        targets,
+      );
+      if (targets.reduce((total, target) => total + target.count, 0) !== count) {
+        throw ApiError.badRequest(
+          'The subject counts must add up to the total number of questions',
+          {
+            code: 'INVALID_SUBJECT_QUESTION_TARGETS',
+          },
         );
-        if (targets.reduce((total, target) => total + target.count, 0) !== count) {
-          throw ApiError.badRequest(
-            'The subject counts must add up to the total number of questions',
-            {
-              code: 'INVALID_SUBJECT_QUESTION_TARGETS',
-            },
-          );
-        }
       }
 
       const match = {
@@ -116,7 +116,7 @@ export async function generatePractice(
         difficulty,
         topicIds: { $in: topics.map((id) => new Types.ObjectId(id)) },
       };
-      const ids = await samplePracticeQuestions(match, count, targets, selectedTopics);
+      const ids = await samplePracticeQuestions(match, targets, selectedTopics);
       const questions = await PlatformQuestion.find({ _id: { $in: ids } })
         .select(PAPER_QUESTION_FIELDS + ' +correctAnswer +explanation')
         .lean();
@@ -158,43 +158,34 @@ export async function generatePractice(
   }
 }
 
-async function samplePracticeQuestions(match, count, targets, topics) {
-  const groups = targets ?? [{ count }];
+async function samplePracticeQuestions(match, targets, topics) {
   const facets = {};
-  groups.forEach(({ subjectId, count }, index) => {
-    const scope = subjectId
-      ? [
-          {
-            $match: {
-              subjectId: new Types.ObjectId(subjectId),
-              topicIds: {
-                $in: topics
-                  .filter((topic) => String(topic.subjectId) === subjectId)
-                  .map(({ _id }) => _id),
-              },
-            },
+  targets.forEach(({ subjectId, count }, index) => {
+    const scope = [
+      {
+        $match: {
+          subjectId: new Types.ObjectId(subjectId),
+          topicIds: {
+            $in: topics
+              .filter((topic) => String(topic.subjectId) === subjectId)
+              .map(({ _id }) => _id),
           },
-        ]
-      : [];
+        },
+      },
+    ];
     facets['available' + index] = [...scope, { $count: 'count' }];
     facets['sample' + index] = [...scope, { $sample: { size: count } }, { $project: { _id: 1 } }];
   });
   const [selection] = await PlatformQuestion.aggregate([{ $match: match }, { $facet: facets }]);
-  const shortages = groups.flatMap(({ subjectId, count }, index) => {
+  const shortages = targets.flatMap(({ subjectId, count }, index) => {
     const availableCount = selection['available' + index][0]?.count ?? 0;
     return availableCount < count ? [{ subjectId, availableCount, requestedCount: count }] : [];
   });
   if (shortages.length) {
-    const availableCount = shortages[0].availableCount;
-    throw ApiError.badRequest(
-      targets
-        ? 'Some subjects have too few matching questions'
-        : 'Only ' + availableCount + ' questions match these options',
-      {
-        code: 'INSUFFICIENT_QUESTIONS',
-        details: targets ? { subjects: shortages } : { availableCount },
-      },
-    );
+    throw ApiError.badRequest('Some subjects have too few matching questions', {
+      code: 'INSUFFICIENT_QUESTIONS',
+      details: { subjects: shortages },
+    });
   }
-  return groups.flatMap((_, index) => selection['sample' + index].map(({ _id }) => _id));
+  return targets.flatMap((_, index) => selection['sample' + index].map(({ _id }) => _id));
 }

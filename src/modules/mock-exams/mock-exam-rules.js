@@ -6,7 +6,7 @@ import {
   paperQuestions,
   preparePaperQuestions,
 } from '#modules/exams/exam-rules.js';
-import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
+import { managedMockFilter, MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { inPlatformScope } from '#modules/organisations/platform-scope.js';
 import { ApiError } from '#utils/api-error.js';
 
@@ -18,8 +18,17 @@ export {
   preparePaperQuestions,
 };
 
-export async function loadMockExam(id) {
-  const mockExam = await MockExam.findOne({ _id: id, ownerId: { $exists: false } });
+export function authorMockFilter(user) {
+  if (user?.role !== 'teacher') return { ...managedMockFilter };
+  return {
+    ...managedMockFilter,
+    createdBy: user.id,
+    subjectIds: { $not: { $elemMatch: { $nin: user.subjects } } },
+  };
+}
+
+export async function loadMockExam(id, user) {
+  const mockExam = await MockExam.findOne({ _id: id, ...authorMockFilter(user) });
   if (!mockExam) throw ApiError.notFound('Mock exam not found');
   return mockExam;
 }

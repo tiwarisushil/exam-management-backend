@@ -76,7 +76,9 @@ export const topicPaths = {
       summary: 'Update a topic',
       description: 'Requires `topic:manage`. `subjectId` is immutable; create a new topic instead.',
       parameters: idParameters,
-      requestBody: jsonBody(updateTopicSchema, { example: { name: 'Quadratic equations (Class X)' } }),
+      requestBody: jsonBody(updateTopicSchema, {
+        example: { name: 'Quadratic equations (Class X)' },
+      }),
       responses: {
         200: successResponse('Updated topic.', ref('Topic')),
         409: { $ref: '#/components/responses/Conflict' },

@@ -23,13 +23,19 @@ async function recoverScope(org, now, retryBefore) {
     const expired = await ExamAttempt.find({
       status: ATTEMPT_STATUS.IN_PROGRESS,
       serverEndAt: { $lte: now },
-    }).sort('serverEndAt').limit(100).select('_id');
+    })
+      .sort('serverEndAt')
+      .limit(100)
+      .select('_id');
     for (const attempt of expired) await markAttemptSubmitted(attempt.id);
 
     const pending = await ExamAttempt.find({
       status: ATTEMPT_STATUS.SUBMITTED,
       updatedAt: { $lte: retryBefore },
-    }).sort('updatedAt').limit(100).select('_id');
+    })
+      .sort('updatedAt')
+      .limit(100)
+      .select('_id');
     for (const attempt of pending) {
       // Claim this recovery window so multiple workers do not retry the same batch.
       const claimed = await ExamAttempt.updateOne(
@@ -46,7 +52,9 @@ export function startAttemptRecovery() {
   function run() {
     running ??= recoverAttempts()
       .catch((err) => log.error({ err }, 'Attempt recovery sweep failed'))
-      .finally(() => { running = null; });
+      .finally(() => {
+        running = null;
+      });
   }
 
   run();

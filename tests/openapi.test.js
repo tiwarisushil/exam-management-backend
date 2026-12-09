@@ -93,6 +93,11 @@ describe('openapi document', () => {
         }
 
         const codes = Object.keys(operation.responses ?? {});
+        if (path.startsWith('/media/files/') || path.startsWith('/media/logos/')) {
+          assert.deepEqual(operation.security, []);
+          assert.ok(operation.responses[302]?.headers.Location);
+          continue;
+        }
         assert.ok(
           codes.some((code) => code.startsWith('2')),
           `${label} needs a 2xx response`,
@@ -111,7 +116,8 @@ describe('openapi document', () => {
   });
 
   it('derives request bodies from the Zod validation schemas', () => {
-    const login = document.paths['/orgs/{slug}/auth/login'].post.requestBody.content['application/json'];
+    const login =
+      document.paths['/orgs/{slug}/auth/login'].post.requestBody.content['application/json'];
 
     assert.deepEqual(login.schema.required, ['email', 'password']);
     assert.equal(login.schema.properties.email.format, 'email');
@@ -124,11 +130,39 @@ describe('openapi document', () => {
     assert.equal(page.schema.default, 1);
   });
 
+  it('documents required creation targets for scheduled exams and both mock authoring routes', () => {
+    for (const path of [
+      '/orgs/{slug}/exams',
+      '/orgs/{slug}/mock-exams',
+      '/platform/learning/mock-exams',
+    ]) {
+      const schema = document.paths[path].post.requestBody.content['application/json'].schema;
+      const targets = schema.properties.subjectQuestionTargets;
+      assert.ok(schema.required.includes('subjectQuestionTargets'));
+      assert.deepEqual(targets.items.required.sort(), ['count', 'subjectId']);
+      assert.equal(targets.items.properties.count.minimum, 1);
+      assert.equal(targets.items.properties.count.maximum, 10000);
+      const patch =
+        document.paths[path + '/{id}'].patch.requestBody.content['application/json'].schema;
+      assert.ok(!patch.required?.includes('subjectQuestionTargets'));
+    }
+    const practice =
+      document.paths['/individual/practice'].post.requestBody.content['application/json'].schema;
+    assert.ok(practice.required.includes('subjectQuestionTargets'));
+    assert.equal(practice.properties.subjectQuestionTargets.items.properties.count.maximum, 100);
+  });
+
   it('marks public operations as unauthenticated and the rest as bearer-protected', () => {
     assert.deepEqual(document.paths['/orgs/{slug}/auth/login'].post.security, []);
     assert.deepEqual(document.paths['/health/live'].get.security, []);
-    assert.deepEqual(document.paths['/orgs/{slug}/auth/refresh'].post.security, [{ refreshCookie: [] }]);
-    assert.equal(document.paths['/orgs/{slug}/users'].get.security, undefined, 'inherits document security');
+    assert.deepEqual(document.paths['/orgs/{slug}/auth/refresh'].post.security, [
+      { refreshCookie: [] },
+    ]);
+    assert.equal(
+      document.paths['/orgs/{slug}/users'].get.security,
+      undefined,
+      'inherits document security',
+    );
   });
 
   it('passes OpenAPI 3.0 validation', async () => {

@@ -1,3 +1,13 @@
+import { analyticsQuery, organisationAnalytics } from '#modules/admin/analytics.service.js';
+import { idParamSchema } from '#utils/validators.js';
+import {
+  peopleQuery,
+  recordsQuery,
+  teacherBatchesBody,
+  listPeople,
+  personRecords,
+  assignTeacherBatches,
+} from './overview-people.service.js';
 import { Router } from 'express';
 
 import { PERMISSIONS } from '#config/permissions.js';
@@ -15,6 +25,27 @@ export const curriculumMetricsRouter = Router();
 const canViewReports = requirePermissions(PERMISSIONS.REPORT_VIEW);
 adminRouter.use(authenticate, canViewReports);
 curriculumMetricsRouter.use(authenticate, canViewReports);
+
+adminRouter.get('/people', validate({ query: peopleQuery }), async (req, res) =>
+  sendSuccess(res, await listPeople(req.query)),
+);
+adminRouter.get(
+  '/people/:id/records',
+  validate({ params: idParamSchema, query: recordsQuery }),
+  async (req, res) => sendSuccess(res, await personRecords(req.params.id, req.query)),
+);
+adminRouter.put(
+  '/people/:id/batches',
+  requirePermissions(PERMISSIONS.USER_MANAGE),
+  validate({ params: idParamSchema, body: teacherBatchesBody }),
+  async (req, res) => sendSuccess(res, await assignTeacherBatches(req.params.id, req.body.names)),
+);
+
+adminRouter.get(
+  '/analytics',
+  validate({ query: analyticsQuery }),
+  asyncHandler(async (req, res) => sendSuccess(res, await organisationAnalytics(req.query))),
+);
 
 adminRouter.get(
   '/overview',

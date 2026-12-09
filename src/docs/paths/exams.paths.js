@@ -70,6 +70,7 @@ export const examPaths = {
         example: {
           title: 'Term 1 Mathematics',
           subjectIds: ['64b7f1a2c3d4e5f6a7b8c9d0'],
+          subjectQuestionTargets: [{ subjectId: '64b7f1a2c3d4e5f6a7b8c9d0', count: 30 }],
           scheduleStart: '2026-12-10T09:00:00.000Z',
           scheduleEnd: '2026-12-10T11:00:00.000Z',
           durationMinutes: 90,
@@ -307,7 +308,8 @@ export const examPaths = {
           limit: 'Page size, 1-100.',
           sort: 'Allowed field to sort by; prefix with `-` for descending.',
           batch: 'Restrict to one batch.',
-          publishedOnly: 'Return only results already published to students.',
+          publishedOnly: 'Filter graded rows by publication state.',
+          includeAttempts: 'Include ungraded attempts when no publication filter is applied.',
         }),
       ],
       responses: {

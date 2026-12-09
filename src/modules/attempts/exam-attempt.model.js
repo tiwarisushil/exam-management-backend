@@ -1,11 +1,7 @@
 import { Schema } from 'mongoose';
 import { tenantModel } from '#modules/organisations/tenant-model.js';
 
-import {
-  ATTEMPT_SOURCE,
-  ATTEMPT_STATUS,
-  INTEGRITY_WARNING_TYPES,
-} from '#config/constants.js';
+import { ATTEMPT_SOURCE, ATTEMPT_STATUS, INTEGRITY_WARNING_TYPES } from '#config/constants.js';
 import { baseSchemaOptions, toJsonPlugin } from '#utils/mongoose-plugins.js';
 
 const integrityLogSchema = new Schema(

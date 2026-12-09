@@ -13,7 +13,8 @@ export async function initInfrastructure() {
   const conflict = await Organisation.exists({
     $or: [{ slug: INDIVIDUAL_SLUG }, { _id: PLATFORM_LEARNER_SCOPE }],
   });
-  if (conflict) throw new Error('An organisation already uses the reserved Individual route or scope');
+  if (conflict)
+    throw new Error('An organisation already uses the reserved Individual route or scope');
   log.info('Infrastructure ready');
 }
 

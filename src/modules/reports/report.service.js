@@ -30,22 +30,29 @@ import { toMongoPagination } from '#utils/pagination.js';
 
 export async function listExamResults(examId, query, _user) {
   const exam = await loadExam(examId);
-  const { page, limit, batch, publishedOnly, search } = query;
+  const { page, limit } = query;
   const { skip } = toMongoPagination({ page, limit });
-
-  const filter = { examId: exam._id };
-  if (publishedOnly === true) filter.isPublished = true;
-  if (publishedOnly === false) filter.isPublished = false;
-
-  let studentIds;
-  if (batch || search) {
-    const groups = batch ? [{ $or: await studentGroupConditions([batch]) }] : [];
-    if (search) groups.push({ $or: anyFieldContains(['fullName', 'email'], search) });
-    const students = await User.find({ role: 'student', $and: groups }).select('_id').lean();
-    studentIds = students.map((row) => row._id);
-    filter.studentId = { $in: studentIds };
+  if (query.includeAttempts) {
+    const stages = await examResultAttemptStages(exam._id, query);
+    const [[page], analytics] = await Promise.all([
+      ExamAttempt.aggregate([
+        ...stages,
+        {
+          $facet: {
+            items: [{ $skip: skip }, { $limit: limit }],
+            total: [{ $count: 'count' }],
+          },
+        },
+      ]),
+      buildAnalytics(exam._id),
+    ]);
+    return {
+      items: page.items.map(serializeAttemptResult),
+      total: page.total[0]?.count ?? 0,
+      analytics: resultAnalytics(exam, analytics),
+    };
   }
-
+  const filter = await resultFilter(exam._id, query);
   const [items, total, analytics] = await Promise.all([
     Result.find(filter)
       .sort({ score: -1, gradedAt: 1 })
@@ -60,14 +67,80 @@ export async function listExamResults(examId, query, _user) {
   return {
     items: items.map(serializeResultRow),
     total,
-    analytics: {
-      ...analytics,
-      examId: exam.id,
-      title: exam.title,
-      totalMarks: exam.totalMarks,
-      resultsPublishedAt: exam.resultsPublishedAt ?? null,
-    },
+    analytics: resultAnalytics(exam, analytics),
   };
+}
+
+function resultAnalytics(exam, analytics) {
+  return {
+    ...analytics,
+    examId: exam.id,
+    title: exam.title,
+    totalMarks: exam.totalMarks,
+    resultsPublishedAt: exam.resultsPublishedAt ?? null,
+  };
+}
+
+async function examResultAttemptStages(examId, query) {
+  const { isPublished, ...filter } = await resultFilter(examId, query);
+  return [
+    { $match: filter },
+    {
+      $lookup: {
+        from: Result.collection.name,
+        localField: '_id',
+        foreignField: 'attemptId',
+        pipeline: [{ $match: { examId } }],
+        as: 'result',
+      },
+    },
+    { $set: { result: { $first: '$result' } } },
+    ...(isPublished === undefined ? [] : [{ $match: { 'result.isPublished': isPublished } }]),
+    { $sort: { 'result.score': -1, 'result.gradedAt': 1, startAt: -1, _id: 1 } },
+    {
+      $lookup: {
+        from: User.collection.name,
+        localField: 'studentId',
+        foreignField: '_id',
+        pipeline: [{ $project: { fullName: 1, email: 1, batch: 1, status: 1 } }],
+        as: 'student',
+      },
+    },
+    { $set: { student: { $first: '$student' } } },
+    { $project: { status: 1, startAt: 1, submittedAt: 1, gradedAt: 1, result: 1, student: 1 } },
+  ];
+}
+
+function serializeAttemptResult(row) {
+  const graded = row.result;
+  return {
+    ...(graded ? serializeResultRow({ ...graded, studentId: row.student }) : {}),
+    id: String(row._id),
+    attemptId: String(row._id),
+    student: row.student ?? null,
+    status: row.status,
+    startAt: row.startAt,
+    submittedAt: row.submittedAt ?? null,
+    score: graded?.score ?? null,
+    maxScore: graded?.maxScore ?? null,
+    isPublished: graded?.isPublished ?? null,
+  };
+}
+
+async function resultFilter(examId, { batch, publishedOnly, search }) {
+  const filter = { examId };
+  if (publishedOnly === true) filter.isPublished = true;
+  if (publishedOnly === false) filter.isPublished = false;
+
+  if (batch || search) {
+    const groups = batch ? [{ $or: await studentGroupConditions([batch]) }] : [];
+    if (search) groups.push({ $or: anyFieldContains(['fullName', 'email'], search) });
+    const students = await User.find({ role: 'student', $and: groups }).select('_id').lean();
+    const studentIds = students.map((row) => row._id);
+    filter.studentId = { $in: studentIds };
+  }
+
+  return filter;
 }
 
 export async function publishExamResults(examId, user) {
@@ -210,13 +283,25 @@ export async function getAttemptResult(attemptId, user) {
   };
 }
 
-export async function exportExamResultsCsv(examId, query, user) {
-  const { items, analytics } = await listExamResults(
-    examId,
-    { ...query, page: 1, limit: 10_000 },
-    user,
-  );
+export async function exportExamResultsCsv(examId, query) {
+  const exam = await loadExam(examId);
+  if (query.includeAttempts) {
+    const stages = await examResultAttemptStages(exam._id, query);
+    const cursor = ExamAttempt.aggregate(stages).cursor({ batchSize: 250 });
+    return { filename: 'exam-' + examId + '-results.csv', lines: resultCsvLines(cursor, true) };
+  }
+  const filter = await resultFilter(exam._id, query);
+  const rows = Result.find(filter)
+    .sort({ score: -1, gradedAt: 1, _id: 1 })
+    .populate('studentId', 'fullName email batch')
+    .lean();
+  return {
+    filename: 'exam-' + examId + '-results.csv',
+    lines: resultCsvLines(rows.cursor({ batchSize: 250 })),
+  };
+}
 
+async function* resultCsvLines(cursor, includeAttempts = false) {
   const header = [
     'studentName',
     'email',
@@ -229,33 +314,41 @@ export async function exportExamResultsCsv(examId, query, user) {
     'unanswered',
     'published',
     'gradedAt',
+    ...(includeAttempts ? ['attemptStatus', 'startedAt', 'submittedAt'] : []),
   ];
 
-  const lines = [header.join(',')];
-  for (const row of items) {
-    const percent = row.maxScore > 0 ? ((row.score / row.maxScore) * 100).toFixed(2) : '0.00';
-    lines.push(
-      [
-        csv(row.student?.fullName),
-        csv(row.student?.email),
-        csv(row.student?.batch),
-        row.score,
-        row.maxScore,
-        percent,
-        row.correctCount,
-        row.wrongCount,
-        row.unansweredCount,
-        row.isPublished,
-        row.gradedAt ? new Date(row.gradedAt).toISOString() : '',
-      ].join(','),
-    );
+  yield header.join(',') + '\n';
+  try {
+    for await (const result of cursor) {
+      const row = includeAttempts ? serializeAttemptResult(result) : serializeResultRow(result);
+      const percent =
+        row.maxScore > 0
+          ? ((row.score / row.maxScore) * 100).toFixed(2)
+          : includeAttempts
+            ? ''
+            : '0.00';
+      yield (
+        [
+          csv(row.student?.fullName),
+          csv(row.student?.email),
+          csv(row.student?.batch),
+          row.score,
+          row.maxScore,
+          percent,
+          row.correctCount,
+          row.wrongCount,
+          row.unansweredCount,
+          row.isPublished,
+          row.gradedAt ? new Date(row.gradedAt).toISOString() : '',
+          ...(includeAttempts
+            ? [row.status, row.startAt?.toISOString(), row.submittedAt?.toISOString()]
+            : []),
+        ].join(',') + '\n'
+      );
+    }
+  } finally {
+    await cursor.close();
   }
-
-  return {
-    filename: `exam-${examId}-results.csv`,
-    csv: `${lines.join('\n')}\n`,
-    analytics,
-  };
 }
 
 async function buildAnalytics(examId) {
@@ -320,21 +413,39 @@ async function buildAnalytics(examId) {
 }
 
 /** Per-question facility / correctness rates for a graded exam. */
-export async function getExamItemAnalysis(examId) {
-  const exam = await loadExam(examId);
-  const snapshot = await ExamSnapshot.findOne({ examId: exam._id }).sort('-version').lean();
+export async function getExamItemAnalysis(examId, { mock = false, attemptFilter } = {}) {
+  const exam = mock ? await MockExam.findById(examId) : await loadExam(examId);
+  if (!exam) throw ApiError.notFound('Mock exam not found');
+  const sourceFilter = { [mock ? 'mockExamId' : 'examId']: exam._id };
+  const snapshot = await (mock ? MockExamSnapshot : ExamSnapshot)
+    .findOne(sourceFilter)
+    .sort('-version')
+    .lean();
 
   if (!snapshot) {
     return { examId: exam.id, title: exam.title, items: [], gradedAttempts: 0 };
   }
 
-  const gradedAttempts = await ExamAttempt.countDocuments({
-    examId: exam._id,
-    status: ATTEMPT_STATUS.GRADED,
-  });
+  const matchingAttempts = { ...sourceFilter, ...attemptFilter, status: ATTEMPT_STATUS.GRADED };
+  if (attemptFilter) matchingAttempts.snapshotVersion = snapshot.version;
+  const gradedAttempts = await ExamAttempt.countDocuments(matchingAttempts);
 
   const stats = await AttemptAnswer.aggregate([
     { $match: { examId: exam._id, awardedMarks: { $exists: true } } },
+    ...(attemptFilter
+      ? [
+          {
+            $lookup: {
+              from: ExamAttempt.collection.name,
+              localField: 'attemptId',
+              foreignField: '_id',
+              pipeline: [{ $match: matchingAttempts }, { $project: { _id: 1 } }],
+              as: 'eligibleAttempt',
+            },
+          },
+          { $match: { 'eligibleAttempt.0': { $exists: true } } },
+        ]
+      : []),
     {
       $group: {
         _id: '$questionId',
@@ -415,7 +526,7 @@ export async function listStudentResults(user) {
       subjectPerformance: showScore ? row.subjectPerformance : [],
       isPublished: row.isPublished,
       gradedAt: row.gradedAt,
-      publishedAt: row.isPublished ? row.gradedAt : null,
+      publishedAt: row.isPublished ? row.publishedAt : null,
       integrityWarningCount: row.integrityWarningCount ?? 0,
       submitReason: integritySubmitReason(row),
     };
@@ -447,13 +558,13 @@ export async function listStudentResults(user) {
  * Staff view: every attempt this student has made (exams + mocks), with scores
  * when graded. Includes in-progress / submitted rows.
  */
-export async function listStudentAttemptHistory(studentId) {
+export async function listStudentAttemptHistory(studentId, { filter, page = 1, limit = 200 } = {}) {
   const student = await User.findById(studentId).select('fullName email batch role status');
   if (!student || student.role !== ROLES.STUDENT) {
     throw ApiError.notFound('Student not found');
   }
 
-  const historyItems = await listAttemptHistoryItems(student._id);
+  const historyItems = await listAttemptHistoryItems(student._id, { filter, page, limit });
   const cumulativeSubjectPerformance = await loadCumulativeSubjectPerformance(student._id);
   const items = historyItems.map((row) => ({
     ...row,
@@ -482,8 +593,12 @@ export async function listStudentAttemptHistory(studentId) {
   };
 }
 
-async function listAttemptHistoryItems(studentId) {
-  const attempts = await ExamAttempt.find({ studentId }).sort({ startAt: -1 }).limit(200).lean();
+async function listAttemptHistoryItems(studentId, { filter, page = 1, limit = 200 } = {}) {
+  const attempts = await ExamAttempt.find({ ...filter, studentId })
+    .sort({ startAt: -1, _id: 1 })
+    .skip((page - 1) * limit)
+    .limit(limit)
+    .lean();
 
   if (attempts.length === 0) return [];
 
@@ -566,6 +681,7 @@ async function listAttemptHistoryItems(studentId) {
       serverEndAt: attempt.serverEndAt,
       submittedAt: attempt.submittedAt ?? null,
       gradedAt: attempt.gradedAt ?? result?.gradedAt ?? null,
+      publishedAt: result?.publishedAt ?? null,
       score,
       maxScore,
       percent,
@@ -738,7 +854,7 @@ function serializeStudentBrief(student) {
 }
 
 /** Human-readable reason for integrity strikes / forced submit. */
-function integritySubmitReason(row) {
+export function integritySubmitReason(row) {
   const count = row.integrityWarningCount ?? 0;
   if (count >= INTEGRITY_WARNING_LIMIT) {
     return `Auto-submitted after ${INTEGRITY_WARNING_LIMIT} integrity warnings (left fullscreen / switched tab)`;

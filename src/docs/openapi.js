@@ -1,3 +1,4 @@
+import { publicMediaPaths } from '#docs/paths/media.paths.js';
 import { scopedPaths } from '#docs/paths/organisation.paths.js';
 import { readFileSync } from 'node:fs';
 
@@ -11,7 +12,10 @@ const { version } = JSON.parse(
 );
 
 const tags = [
-  {name:'Organisations',description:'Organisation administration, billing and scoped services.'},
+  {
+    name: 'Organisations',
+    description: 'Organisation administration, billing and scoped services.',
+  },
   { name: 'Health', description: 'Liveness, readiness and build metadata.' },
   { name: 'Auth', description: 'Login, token rotation, sessions and password changes.' },
   { name: 'Profile', description: 'Self-service account management for any role.' },
@@ -95,6 +99,6 @@ export function buildOpenApiDocument() {
     tags,
     security: defaultSecurity,
     components,
-    paths: scopedPaths(paths),
+    paths: { ...scopedPaths(paths), ...(config.media.enabled && publicMediaPaths) },
   };
 }

@@ -122,7 +122,11 @@ questionSchema.index({ organisationId: 1, difficulty: 1 });
 questionSchema.index({ organisationId: 1, isActive: 1 });
 
 const platformQuestionSchema = questionSchema.clone();
-export const PlatformQuestion = tenantModel('PlatformQuestion', platformQuestionSchema, 'platform_questions');
+export const PlatformQuestion = tenantModel(
+  'PlatformQuestion',
+  platformQuestionSchema,
+  'platform_questions',
+);
 export const Question = tenantModel('Question', questionSchema);
 
 export function questionBankForScope() {

@@ -50,7 +50,9 @@ export async function updateClass(id, payload) {
 
 async function assertClassCodeAvailable(code) {
   if (await Batch.exists({ name: code })) {
-    throw ApiError.conflict('This class code is already a batch name', { code: 'BATCH_NAME_TAKEN' });
+    throw ApiError.conflict('This class code is already a batch name', {
+      code: 'BATCH_NAME_TAKEN',
+    });
   }
 }
 

@@ -170,7 +170,8 @@ export const schemas = {
 
   Topic: {
     type: 'object',
-    description: 'Chapter / curriculum topic within a subject. No separate code — identified by name under its subject.',
+    description:
+      'Chapter / curriculum topic within a subject. No separate code — identified by name under its subject.',
     properties: {
       id: objectId,
       subjectId: {
@@ -794,6 +795,14 @@ export const schemas = {
         type: 'object',
         properties: {
           byStatus: { type: 'object', additionalProperties: { type: 'integer' } },
+          openNow: {
+            type: 'array',
+            description: 'Published exams currently open, up to five ordered by closing time.',
+            items: {
+              type: 'object',
+              properties: { id: objectId, title: { type: 'string' }, scheduleEnd: timestamp },
+            },
+          },
           upcoming: {
             type: 'array',
             items: {
@@ -829,7 +838,10 @@ export const schemas = {
   MediaStatus: {
     type: 'object',
     properties: {
-      enabled: { type: 'boolean', description: 'False until the S3 bucket and region are configured.' },
+      enabled: {
+        type: 'boolean',
+        description: 'False until the S3 bucket and region are configured.',
+      },
       maxFileBytes: { type: 'integer' },
       allowedTypes: { type: 'array', items: { type: 'string' } },
     },

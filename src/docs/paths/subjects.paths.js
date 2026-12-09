@@ -52,6 +52,35 @@ export const subjectPaths = {
     },
   },
 
+  '/subjects/suggestions': {
+    get: {
+      tags: [TAG],
+      summary: 'List active catalog subjects available to join',
+      description:
+        'Requires subject:manage in an organisation. Platform learning requests return 404.',
+      parameters: queryParams(listSubjectsQuerySchema),
+      responses: {
+        200: listResponse('Subjects available to the organisation.', ref('Subject')),
+        ...commonErrors,
+        ...notFound,
+      },
+    },
+  },
+  '/subjects/{id}/membership': {
+    post: {
+      tags: [TAG],
+      summary: 'Add a catalog subject to the organisation',
+      description:
+        'Requires subject:manage in an organisation. Platform learning requests return 404.',
+      parameters: idParameters,
+      responses: {
+        200: successResponse('Joined subject.', ref('Subject')),
+        409: { $ref: '#/components/responses/Conflict' },
+        ...commonErrors,
+        ...notFound,
+      },
+    },
+  },
   '/subjects/{id}': {
     get: {
       tags: [TAG],

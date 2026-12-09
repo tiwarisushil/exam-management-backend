@@ -32,7 +32,9 @@ import { takeFromBin } from '#utils/soft-delete.js';
  */
 const BIN_TYPES = {
   question: {
-    get Model() { return questionBankForScope(); },
+    get Model() {
+      return questionBankForScope();
+    },
     populate: [{ path: 'subjectId', select: 'code' }],
     describe: (item) => ({
       title: item.stemText || 'Question with an image',

@@ -22,9 +22,13 @@ notificationRouter.get(
       req.user.id,
       req.query,
     );
-    return sendSuccess(res, { items, unreadCount }, {
-      meta: paginationMeta({ page: req.query.page, limit: req.query.limit, total }),
-    });
+    return sendSuccess(
+      res,
+      { items, unreadCount },
+      {
+        meta: paginationMeta({ page: req.query.page, limit: req.query.limit, total }),
+      },
+    );
   }),
 );
 

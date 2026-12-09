@@ -31,7 +31,10 @@ function single(seedKey, { stem = '', media = [], options, answer, difficulty, t
   const resolvedOptions = withKeys(options.map((value) => opt(value, diagrams)));
   // Drop image-dependent items when diagrams are unavailable.
   if (media.length && resolvedMedia.length !== media.length) return null;
-  if (options.some((value) => value?.image) && resolvedOptions.some((o, i) => options[i]?.image && !o.image)) {
+  if (
+    options.some((value) => value?.image) &&
+    resolvedOptions.some((o, i) => options[i]?.image && !o.image)
+  ) {
     return null;
   }
   return {
@@ -50,7 +53,10 @@ function multi(seedKey, { stem = '', media = [], options, answers, difficulty, t
   const resolvedMedia = media.map((key) => diagrams.get(key)).filter(Boolean);
   const resolvedOptions = withKeys(options.map((value) => opt(value, diagrams)));
   if (media.length && resolvedMedia.length !== media.length) return null;
-  if (options.some((value) => value?.image) && resolvedOptions.some((o, i) => options[i]?.image && !o.image)) {
+  if (
+    options.some((value) => value?.image) &&
+    resolvedOptions.some((o, i) => options[i]?.image && !o.image)
+  ) {
     return null;
   }
   return {
@@ -471,12 +477,7 @@ export function buildQuestionSets(diagrams) {
           {
             stem: 'In the velocity–time graph, the middle horizontal segment represents',
             media: ['velocity-time'],
-            options: [
-              'uniform acceleration',
-              'uniform velocity',
-              'uniform retardation',
-              'rest',
-            ],
+            options: ['uniform acceleration', 'uniform velocity', 'uniform retardation', 'rest'],
             answer: 1,
             difficulty: 'medium',
             tags: ['kinematics', 'graphs'],
@@ -717,7 +718,7 @@ export function buildQuestionSets(diagrams) {
         single(
           'eng-figure-of-speech',
           {
-            stem: "“The classroom was a zoo.” This sentence is an example of",
+            stem: '“The classroom was a zoo.” This sentence is an example of',
             options: ['simile', 'metaphor', 'alliteration', 'irony'],
             answer: 1,
             difficulty: 'medium',
@@ -955,7 +956,12 @@ export function buildQuestionSets(diagrams) {
           'hist-ashoka',
           {
             stem: 'Ashoka embraced Buddhism after the',
-            options: ['Kalinga War', 'Battle of Plassey', 'Battle of Panipat', 'Third Buddhist Council'],
+            options: [
+              'Kalinga War',
+              'Battle of Plassey',
+              'Battle of Panipat',
+              'Third Buddhist Council',
+            ],
             answer: 0,
             difficulty: 'easy',
             tags: ['ancient-india'],

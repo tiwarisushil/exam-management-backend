@@ -23,7 +23,13 @@ import { Subject } from '#modules/subjects/subject.model.js';
 import { createSubject } from '#modules/subjects/subject.service.js';
 import { Topic } from '#modules/topics/topic.model.js';
 import { User, USER_STATUS } from '#modules/users/user.model.js';
-import { BOARDS, CLASSES, SUBJECTS, SUBJECT_TOPICS, TOPIC_TAGS } from '#scripts/seed-demo-curriculum.js';
+import {
+  BOARDS,
+  CLASSES,
+  SUBJECTS,
+  SUBJECT_TOPICS,
+  TOPIC_TAGS,
+} from '#scripts/seed-demo-curriculum.js';
 import { buildDemoDiagrams, mediaEnabledForSeed } from '#scripts/seed-demo-diagrams.js';
 import { BOARD_PLAN, buildQuestionSets } from '#scripts/seed-demo-questions.js';
 import { logger } from '#utils/logger.js';
@@ -156,7 +162,8 @@ async function seedCatalog() {
   const subjects = new Map();
   for (const { code, ...data } of SUBJECTS) {
     const existing = await Subject.findOne({ code });
-    const subject = existing ?? await Subject.findById((await createSubject({ code, ...data })).id);
+    const subject =
+      existing ?? (await Subject.findById((await createSubject({ code, ...data })).id));
     tally('subjects', !existing);
     subjects.set(code, subject);
   }
@@ -194,7 +201,9 @@ async function assignSeedQuestionTopics() {
       : { tags: /^seed:/ };
     const [topics, questions] = await Promise.all([
       Topic.find({ subjectId: subject._id, isActive: true }).select('name').lean(),
-      Question.find({ subjectId: subject._id, ...filter }).select('stemText tags topicIds').lean(),
+      Question.find({ subjectId: subject._id, ...filter })
+        .select('stemText tags topicIds')
+        .lean(),
     ]);
     const topicIdsByName = new Map(topics.map(({ name, _id }) => [name, _id]));
 
@@ -203,11 +212,13 @@ async function assignSeedQuestionTopics() {
       const names = originalMath
         ? [ORIGINAL_MATH_TOPICS.get(question.stemText)]
         : Object.entries(TOPIC_TAGS[subject.code])
-          .filter(([, tags]) => tags.some((tag) => question.tags.includes(tag)))
-          .map(([name]) => name);
+            .filter(([, tags]) => tags.some((tag) => question.tags.includes(tag)))
+            .map(([name]) => name);
       const matchedIds = names.map((name) => topicIdsByName.get(name)).filter(Boolean);
       if (!matchedIds.length) {
-        throw new Error(`No active topic matched seeded question ${question._id} in ${subject.code}`);
+        throw new Error(
+          `No active topic matched seeded question ${question._id} in ${subject.code}`,
+        );
       }
       const existing = new Set(question.topicIds.map(String));
       const missingIds = matchedIds.filter((id) => !existing.has(String(id)));
@@ -763,7 +774,9 @@ async function seedDemo() {
       if (assignTopicsOnly) {
         await assignSeedQuestionTopics();
         const links = counts.question_topics ?? { created: 0, existing: 0 };
-        process.stdout.write(`${org.slug} questions: ${links.created} updated, ${links.existing} already matched\n`);
+        process.stdout.write(
+          `${org.slug} questions: ${links.created} updated, ${links.existing} already matched\n`,
+        );
       }
       return;
     }

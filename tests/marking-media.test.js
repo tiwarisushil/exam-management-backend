@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from './helpers/tenant.js';
 
-
-import { config } from '#config/index.js';
+import { questionImage } from './helpers/media.js';
 import { normalizePaperMarking, resolveMarks, totalMarksOf } from '#modules/exams/marking.js';
 import { assertMediaReferences, createUploadAuth } from '#modules/media/media.service.js';
-
 
 /** Pure rules: no database or Redis needed. */
 describe('marking schemes', () => {
@@ -88,18 +86,15 @@ describe('media uploads', () => {
     });
   });
 
-  it('accepts only URLs on the configured ImageKit endpoint', () => {
-    assert.doesNotThrow(() =>
-      assertMediaReferences([
-        { url: `${config.media.urlEndpoint}/exams/questions/610000000000000000000001/a.png`, fileId: 'a' },
-      ]),
+  it('accepts uploaded media from the current organisation only', () => {
+    assert.doesNotThrow(() => assertMediaReferences([questionImage('cell')]));
+    assert.throws(
+      () => assertMediaReferences([questionImage('cell', '610000000000000000000002')]),
+      { code: 'INVALID_MEDIA_URL' },
     );
     assert.throws(
-      () =>
-        assertMediaReferences([{ url: 'https://ik.imagekit.io/someone-else/a.png', fileId: 'a' }]),
+      () => assertMediaReferences([{ url: 'https://example.org/cell.png', fileId: 'a' }]),
       { code: 'INVALID_MEDIA_URL' },
     );
   });
-
-
 });

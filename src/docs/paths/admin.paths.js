@@ -5,12 +5,52 @@ import {
   ref,
   successResponse,
 } from '#docs/components/responses.js';
-import { queryParams } from '#docs/zod-openapi.js';
+import { jsonBody, pathParams, queryParams } from '#docs/zod-openapi.js';
+import { idParamSchema } from '#utils/validators.js';
+import {
+  peopleQuery,
+  recordsQuery,
+  teacherBatchesBody,
+} from '#modules/admin/overview-people.service.js';
 import { teacherMetricsQuerySchema } from '#modules/admin/admin.validation.js';
 
 const TAG = 'Admin dashboard';
 
 export const adminPaths = {
+  '/admin/people': {
+    get: {
+      tags: [TAG],
+      summary: 'List teachers or students with their assignments and activity counts',
+      parameters: queryParams(peopleQuery),
+      responses: {
+        200: { description: 'One page of people and the total matching count.' },
+        ...commonErrors,
+      },
+    },
+  },
+  '/admin/people/{id}/records': {
+    get: {
+      tags: [TAG],
+      summary: 'List authored questions, authored mocks or student mock enrolments',
+      parameters: [...pathParams(idParamSchema), ...queryParams(recordsQuery)],
+      responses: {
+        200: {
+          description:
+            'One page of records. Student marks use the latest graded result for each mock.',
+        },
+        ...commonErrors,
+      },
+    },
+  },
+  '/admin/people/{id}/batches': {
+    put: {
+      tags: [TAG],
+      summary: 'Assign organisation batches to a teacher',
+      parameters: pathParams(idParamSchema),
+      requestBody: jsonBody(teacherBatchesBody),
+      responses: { 200: { description: 'The assigned batch names.' }, ...commonErrors },
+    },
+  },
   '/admin/overview': {
     get: {
       tags: [TAG],

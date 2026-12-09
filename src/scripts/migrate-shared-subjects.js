@@ -70,6 +70,13 @@ try {
     });
     counts[outcome] += 1;
   }
+  // Earlier versions already linked these aliases without migrating paper targets.
+  for await (const alias of subjects.find({
+    organisationId: { $ne: platformId },
+    catalogSubjectId: { $type: 'objectId' },
+  })) {
+    await session.withTransaction(() => remapPaperTargets(alias, alias.catalogSubjectId));
+  }
   process.stdout.write(JSON.stringify(counts) + '\n');
 } finally {
   await session.endSession();
@@ -115,6 +122,7 @@ async function remapReferences(legacy, targetId) {
     { $set: { subjectId: targetId } },
     { session },
   );
+  await remapPaperTargets(legacy, targetId);
   for (const Model of [Exam, MockExam, User]) {
     await replaceArrayReference(
       Model,
@@ -123,6 +131,33 @@ async function remapReferences(legacy, targetId) {
       legacy._id,
       targetId,
     );
+  }
+}
+
+async function remapPaperTargets(legacy, targetId) {
+  const filter = {
+    organisationId: legacy.organisationId,
+    'subjectQuestionTargets.subjectId': legacy._id,
+  };
+  for (const Model of [Exam, MockExam]) {
+    for await (const paper of Model.collection.find(filter, {
+      session,
+      projection: { subjectQuestionTargets: 1 },
+    })) {
+      const counts = new Map();
+      for (const target of paper.subjectQuestionTargets) {
+        const subjectId = target.subjectId.equals(legacy._id) ? targetId : target.subjectId;
+        const key = String(subjectId);
+        const existing = counts.get(key);
+        if (existing) existing.count += target.count;
+        else counts.set(key, { subjectId, count: target.count });
+      }
+      await Model.collection.updateOne(
+        { _id: paper._id, organisationId: legacy.organisationId },
+        { $set: { subjectQuestionTargets: [...counts.values()] } },
+        { session },
+      );
+    }
   }
 }
 

@@ -4,8 +4,22 @@ import { objectIdSchema } from '#utils/validators.js';
 
 const name = z.string().trim().min(1).max(50);
 export const batchNameSchema = z.object({ name });
-export const batchCreateSchema = batchNameSchema.extend({ classIds: z.array(objectIdSchema).max(100).default([]) });
-export const batchRenameSchema = z.strictObject({ name, classIds: z.array(objectIdSchema).max(100).optional() });
+export const batchCreateSchema = batchNameSchema.extend({
+  classIds: z.array(objectIdSchema).max(100).default([]),
+});
+export const batchRenameSchema = z.strictObject({
+  name,
+  classIds: z.array(objectIdSchema).max(100).optional(),
+});
+export const batchTeachersSchema = z
+  .strictObject({
+    assign: z.array(objectIdSchema),
+    remove: z.array(objectIdSchema),
+  })
+  .refine(({ assign, remove }) => {
+    const ids = [...assign, ...remove].map((id) => id.toLowerCase());
+    return ids.length > 0 && new Set(ids).size === ids.length;
+  }, 'Select each teacher only once');
 export const batchStudentsSchema = z
   .strictObject({
     studentIds: z.array(objectIdSchema).max(500).optional(),

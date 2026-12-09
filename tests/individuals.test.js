@@ -1,3 +1,4 @@
+import { Exam } from '#modules/exams/exam.model.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
@@ -186,7 +187,10 @@ describe('Individual learning and the Global bank', () => {
   });
 
   it('limits organisation mocks by batch or class and keeps plan metadata platform-only', async () => {
-    const localSubject = await createSubject({ code: 'LOCAL', name: 'Local subject' });
+    await request(app)
+      .post(prefix + '/subjects/' + subject.id + '/membership')
+      .set(organisation)
+      .expect(status(200));
     const [paperClass, audienceClass] = await SchoolClass.create([
       { code: 'CLASS-9', name: 'Class 9' },
       { code: 'CLASS-10', name: 'Class 10' },
@@ -213,7 +217,8 @@ describe('Individual learning and the Global bank', () => {
         .set(organisation)
         .send({
           title: 'School practice',
-          subjectIds: [localSubject.id],
+          subjectIds: [subject.id],
+          subjectQuestionTargets: [{ subjectId: subject.id, count: 1 }],
           classIds: [paperClass.id],
           durationMinutes: 20,
         })
@@ -437,7 +442,12 @@ describe('Individual learning and the Global bank', () => {
       await request(app)
         .post(learning + '/mock-exams')
         .set(superAdmin)
-        .send({ title: 'Super Admin mock', subjectIds: [subject.id], durationMinutes: 20 })
+        .send({
+          title: 'Super Admin mock',
+          subjectIds: [subject.id],
+          subjectQuestionTargets: [{ subjectId: subject.id, count: 1 }],
+          durationMinutes: 20,
+        })
         .expect(status(201)),
     );
     const mockPath = learning + '/mock-exams/' + mock.id;
@@ -538,7 +548,7 @@ describe('Individual learning and the Global bank', () => {
       .expect(status(200));
   });
 
-  it('freezes Global questions for regular and mock papers without matching curriculum', async () => {
+  it('freezes Global questions on legacy drafts without subject targets or matching curriculum', async () => {
     const localSubject = await createSubject({ code: 'LOCAL', name: 'Local curriculum' });
     const { user: student } = await createUser({ role: ROLES.STUDENT });
     const local = await Question.create({
@@ -575,10 +585,13 @@ describe('Individual learning and the Global bank', () => {
         .send({
           title: 'Mixed exam',
           subjectIds: [localSubject.id],
+          subjectQuestionTargets: [{ subjectId: localSubject.id, count: 2 }],
           ...window(),
         })
         .expect(status(201)),
     );
+    // Simulate a stored draft created before per-subject targets were introduced.
+    await Exam.updateOne({ _id: exam.id }, { $unset: { subjectQuestionTargets: 1 } });
     const examPath = prefix + '/exams/' + exam.id;
     await request(app)
       .put(examPath + '/assignments')
@@ -594,11 +607,13 @@ describe('Individual learning and the Global bank', () => {
         .send({
           title: 'Mixed mock',
           subjectIds: [localSubject.id],
+          subjectQuestionTargets: [{ subjectId: localSubject.id, count: 2 }],
           ...window(),
         })
         .expect(status(201)),
     );
     const mockPath = prefix + '/mock-exams/' + mock.id;
+    await MockExam.updateOne({ _id: mock.id }, { $unset: { subjectQuestionTargets: 1 } });
     const original = data(await savePaper(mockPath, ...entries).expect(status(200))).sections[0]
       .questions[1];
     assert.equal(original.source, 'global');
@@ -771,12 +786,31 @@ describe('Individual learning and the Global bank', () => {
       count: 2,
       durationMinutes: 10,
     };
-    const failure = await request(app)
+    const missingTargets = await request(app)
       .post(individual + '/practice')
       .set(token)
       .send(input)
+      .expect(status(422));
+    assert.ok(
+      missingTargets.body.error.details.some(
+        (issue) => issue.field === 'body.subjectQuestionTargets',
+      ),
+    );
+    const perSubject = (count) => [{ subjectId: subject.id, count }];
+    const wrongTotal = await request(app)
+      .post(individual + '/practice')
+      .set(token)
+      .send({ ...input, subjectQuestionTargets: perSubject(1) })
       .expect(status(400));
-    assert.equal(failure.body.error.details.availableCount, 1);
+    assert.equal(wrongTotal.body.error.code, 'INVALID_SUBJECT_QUESTION_TARGETS');
+    const failure = await request(app)
+      .post(individual + '/practice')
+      .set(token)
+      .send({ ...input, subjectQuestionTargets: perSubject(2) })
+      .expect(status(400));
+    assert.deepEqual(failure.body.error.details.subjects, [
+      { subjectId: subject.id, requestedCount: 2, availableCount: 1 },
+    ]);
     assert.deepEqual(
       data(
         await request(app)
@@ -791,7 +825,7 @@ describe('Individual learning and the Global bank', () => {
         request(app)
           .post(individual + '/practice')
           .set(token)
-          .send({ ...input, count: 1 })
+          .send({ ...input, subjectQuestionTargets: perSubject(1), count: 1 })
           .expect(status(201)),
       ),
     );
@@ -810,13 +844,18 @@ describe('Individual learning and the Global bank', () => {
     await request(app)
       .post(individual + '/practice')
       .set(token)
-      .send({ ...input, count: 1, durationMinutes: 15 })
+      .send({ ...input, subjectQuestionTargets: perSubject(1), count: 1, durationMinutes: 15 })
       .expect(status(409));
     const two = data(
       await request(app)
         .post(individual + '/practice')
         .set(token)
-        .send({ ...input, requestId: randomUUID(), topicIds: [topic.id, contrastingTopic.id] })
+        .send({
+          ...input,
+          subjectQuestionTargets: perSubject(2),
+          requestId: randomUUID(),
+          topicIds: [topic.id, contrastingTopic.id],
+        })
         .expect(status(201)),
     );
     const twoSnapshot = await withPlatformScope(async () =>
@@ -924,6 +963,17 @@ describe('Individual learning and the Global bank', () => {
       bestPercent: 100,
       exams: 0,
       mocks: 1,
+      subjectPerformance: [
+        {
+          subjectId: subject.id,
+          code: subject.code,
+          name: subject.name,
+          attempts: 1,
+          earnedMarks: 1,
+          possibleMarks: 1,
+          proficiencyPercent: 100,
+        },
+      ],
     });
     assert.deepEqual((await myResults(other.token)).items, []);
     await request(app)

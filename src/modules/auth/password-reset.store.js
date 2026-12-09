@@ -32,7 +32,11 @@ export async function consumeResetToken(token) {
 
   const consumed = await redis.eval(
     "if redis.call('get',KEYS[1]) == ARGV[1] and redis.call('get',KEYS[2]) == ARGV[2] then redis.call('del',KEYS[1],KEYS[2]); return 1 end; return 0",
-    2, tokenKey(token), userKey(userId), userId, token,
+    2,
+    tokenKey(token),
+    userKey(userId),
+    userId,
+    token,
   );
   return consumed ? userId : null;
 }

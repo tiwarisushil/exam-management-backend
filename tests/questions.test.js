@@ -1,3 +1,4 @@
+import { questionImage } from './helpers/media.js';
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from './helpers/tenant.js';
 
@@ -70,7 +71,10 @@ describe('question bank', () => {
     const schoolClass = await SchoolClass.create({ code: 'DEMO', name: 'Demo class' });
     requiredDetails = { boardIds: [board.id], classIds: [schoolClass.id], difficulty: 'medium' };
 
-    teacherToken = await tokenFor(ROLES.TEACHER, { subjects: [math.id], classes: [schoolClass.id] });
+    teacherToken = await tokenFor(ROLES.TEACHER, {
+      subjects: [math.id],
+      classes: [schoolClass.id],
+    });
     otherTeacherToken = await tokenFor(ROLES.TEACHER, {
       subjects: [physics.id],
       classes: [schoolClass.id],
@@ -162,14 +166,10 @@ describe('question bank', () => {
 
   it('accepts image-only and text-plus-image questions and options', async () => {
     const diagram = {
-      url: 'https://ik.imagekit.io/ems-test/exams/questions/610000000000000000000001/cell.png',
-      fileId: 'file_cell',
+      ...questionImage('cell'),
       alt: 'Plant cell with one organelle labelled X',
     };
-    const structure = {
-      url: 'https://ik.imagekit.io/ems-test/exams/questions/610000000000000000000001/benzene.png',
-      fileId: 'file_benzene',
-    };
+    const structure = questionImage('benzene');
 
     const imageOnly = expectStatus(
       await post(
@@ -188,7 +188,7 @@ describe('question bank', () => {
 
     assert.equal(imageOnly.body.data.stem, '');
     assert.equal(imageOnly.body.data.media[0].alt, diagram.alt);
-    assert.equal(imageOnly.body.data.options[0].image.fileId, 'file_benzene');
+    assert.equal(imageOnly.body.data.options[0].image.fileId, structure.fileId);
     assert.equal(imageOnly.body.data.marks, undefined, 'bank questions carry no marks');
 
     const withImages = await request(app)
@@ -316,16 +316,13 @@ describe('question bank', () => {
     });
 
     const created = expectStatus(
-      await post(
-        teacherToken,
-        mcq({ stem: 'Multi-topic', topicIds: [algebra.id, calculus.id] }),
-      ),
+      await post(teacherToken, mcq({ stem: 'Multi-topic', topicIds: [algebra.id, calculus.id] })),
       201,
     );
-    assert.deepEqual(
-      created.body.data.topicIds.map((item) => item.name).sort(),
-      ['Algebra', 'Calculus'],
-    );
+    assert.deepEqual(created.body.data.topicIds.map((item) => item.name).sort(), [
+      'Algebra',
+      'Calculus',
+    ]);
 
     const crossSubject = expectStatus(
       await post(teacherToken, mcq({ stem: 'Wrong subject topic', topicIds: [optics.id] })),
@@ -423,10 +420,7 @@ describe('question bank', () => {
   });
 
   it('keeps answer keys and explanations private and supports editing and clearing explanations', async () => {
-    const media = [{
-      url: 'https://ik.imagekit.io/ems-test/exams/questions/610000000000000000000001/explanation.png',
-      fileId: 'explanation',
-    }];
+    const media = [questionImage('explanation')];
     const explanation = { text: 'Chlorophyll absorbs light.', media };
     const created = await post(teacherToken, mcq({ explanation })).expect(201);
     const id = created.body.data.id;
@@ -445,7 +439,10 @@ describe('question bank', () => {
     assert.equal(moderator.body.data.correctAnswer, undefined);
     assert.equal(moderator.body.data.explanation, undefined);
 
-    const list = await request(app).get(url).set('authorization', `Bearer ${teacherToken}`).expect(200);
+    const list = await request(app)
+      .get(url)
+      .set('authorization', `Bearer ${teacherToken}`)
+      .expect(200);
     assert.equal(list.body.data[0].explanation, undefined);
 
     const outsider = await request(app)
@@ -454,11 +451,14 @@ describe('question bank', () => {
       .expect(403);
     assert.equal(outsider.body.error.code, 'FORBIDDEN');
 
-    const change = (value) => request(app)
-      .patch(`${url}/${id}`)
-      .set('authorization', `Bearer ${teacherToken}`)
-      .send({ explanation: value });
-    const invalid = await change({ media: [{ url: 'https://foreign.example/image.png', fileId: 'x' }] }).expect(400);
+    const change = (value) =>
+      request(app)
+        .patch(`${url}/${id}`)
+        .set('authorization', `Bearer ${teacherToken}`)
+        .send({ explanation: value });
+    const invalid = await change({
+      media: [{ url: 'https://foreign.example/image.png', fileId: 'x' }],
+    }).expect(400);
     assert.equal(invalid.body.error.code, 'INVALID_MEDIA_URL');
     const formatted = await change({
       html: '<p><strong>Chlorophyll</strong> absorbs light.</p><script>ignore()</script>',

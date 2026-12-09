@@ -4,6 +4,7 @@ import {
   batchNameSchema,
   batchRenameSchema,
   batchStudentsSchema,
+  batchTeachersSchema,
 } from '#modules/batches/batch.validation.js';
 
 const name = queryParams(batchNameSchema);
@@ -44,6 +45,21 @@ export const batchPaths = {
       parameters: name,
       requestBody: jsonBody(batchStudentsSchema),
       responses: { 200: success('Batch membership updated') },
+    },
+  },
+  '/batches/teachers': {
+    get: {
+      tags,
+      summary: 'List assigned teacher IDs for a batch',
+      parameters: name,
+      responses: { 200: success('Assigned teacher IDs') },
+    },
+    put: {
+      tags,
+      summary: 'Assign or remove teachers in a batch',
+      parameters: name,
+      requestBody: jsonBody(batchTeachersSchema),
+      responses: { 200: success('Teacher assignments updated') },
     },
   },
 };

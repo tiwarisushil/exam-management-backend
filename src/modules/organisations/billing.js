@@ -24,7 +24,9 @@ export async function recordUsage(seatDelta = 0, examDelta = 0) {
   const month = monthOf(new Date());
   let period = await BillingPeriod.findOne().sort('-month');
   let cursor = period ? nextMonth(period.month) : monthOf(org.createdAt);
-  const plan = await Plan.findById(org.subscription.planId).select('currency studentRate examRate').lean();
+  const plan = await Plan.findById(org.subscription.planId)
+    .select('currency studentRate examRate')
+    .lean();
   if (!plan) throw new Error('Organisation subscription plan missing');
   while (cursor <= month) {
     const price = {
@@ -75,6 +77,8 @@ export async function billingSummary(month = monthOf(new Date())) {
     exams,
     peakSeats,
     seats,
-    amountMinor: price.externalSettlement ? null : exams * price.examRate + peakSeats * price.studentRate,
+    amountMinor: price.externalSettlement
+      ? null
+      : exams * price.examRate + peakSeats * price.studentRate,
   };
 }

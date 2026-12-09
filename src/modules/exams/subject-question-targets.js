@@ -22,7 +22,9 @@ export const subjectQuestionTargetsInput = z
   )
   .min(1)
   .max(20)
-  .optional();
+  .describe(
+    'Provide one count for each selected subject, with no duplicates or extra subjects. The total must not exceed 10,000.',
+  );
 
 export function assertSubjectQuestionTargets(subjectIds, targets) {
   if (!targets) return;

@@ -35,7 +35,7 @@ platformMockExamRouter.use(authenticate);
 
 mockExamRouter.patch(
   '/:id/metadata',
-  canManage,
+  canPublish,
   validate({ params: idParamSchema, body: organisationMockAudienceSchema }),
   async (req, res) =>
     sendSuccess(res, await updateOrganisationMockAudience(req.params.id, req.body, req.user)),

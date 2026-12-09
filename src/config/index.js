@@ -1,5 +1,3 @@
-
-
 import { env } from '#config/env.js';
 
 export const config = Object.freeze({
@@ -59,6 +57,8 @@ export const config = Object.freeze({
     refreshCookieName: 'ems_refresh',
     maxFailedLogins: env.LOGIN_MAX_FAILED_ATTEMPTS,
     lockSeconds: env.LOGIN_LOCK_SECONDS,
+    smtpUrl: env.SMTP_URL,
+    smtpFrom: env.SMTP_FROM,
     frontendUrl: env.FRONTEND_URL ?? env.CORS_ORIGINS[0] ?? 'http://localhost:5173',
   }),
 

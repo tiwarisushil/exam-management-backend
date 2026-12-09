@@ -9,6 +9,10 @@ export const attemptIdParamSchema = z.object({
 export const listResultsQuerySchema = paginationQuerySchema.extend({
   batch: z.string().trim().max(50).optional(),
   search: z.string().trim().max(200).optional(),
+  includeAttempts: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
   publishedOnly: z
     .enum(['true', 'false'])
     .transform((value) => value === 'true')

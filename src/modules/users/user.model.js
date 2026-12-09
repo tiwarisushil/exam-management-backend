@@ -30,6 +30,8 @@ const userSchema = new Schema(
     // Teachers' authoring scope and students' class memberships.
     classes: [{ type: Schema.Types.ObjectId, ref: 'SchoolClass' }],
 
+    teacherBatchIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Batch' }], default: undefined },
+
     // Students: used for batch-level exam assignment (docs/03).
     batch: { type: String, trim: true },
 

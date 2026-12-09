@@ -8,7 +8,11 @@ import { User, USER_STATUS } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
 import { transaction } from '#utils/transaction.js';
 
-import { assertBatchAudience, classCodesForBatchNames, reserveCustomBatches } from './batch-catalog.js';
+import {
+  assertBatchAudience,
+  classCodesForBatchNames,
+  reserveCustomBatches,
+} from './batch-catalog.js';
 import { Batch } from './batch.model.js';
 
 const includeDeleted = { includeDeleted: true };
@@ -90,7 +94,12 @@ export async function createBatch(name, classIds) {
     await assertNewName(name);
     const audience = await assertClassesUsable(classIds);
     await Batch.create({ name, classIds: audience });
-    return { name, ...(audience.length && { classIds: audience }), studentCount: 0, activeStudentCount: 0 };
+    return {
+      name,
+      ...(audience.length && { classIds: audience }),
+      studentCount: 0,
+      activeStudentCount: 0,
+    };
   } catch (error) {
     mapDuplicateName(error);
   }
@@ -102,8 +111,17 @@ export async function renameBatch(currentName, name, classIds) {
       await lockExistingBatch(currentName);
       if (classIds !== undefined) {
         const allowed = await assertClassesUsable(classIds);
-        if (allowed.length && await User.exists({ ...studentBatch(currentName), classes: { $nin: allowed } }).setOptions(includeDeleted)) {
-          throw ApiError.conflict('The selected Class/Course entries must include at least one class for every student already in this batch.', { code: 'BATCH_CLASS_MISMATCH' });
+        if (
+          allowed.length &&
+          (await User.exists({
+            ...studentBatch(currentName),
+            classes: { $nin: allowed },
+          }).setOptions(includeDeleted))
+        ) {
+          throw ApiError.conflict(
+            'The selected Class/Course entries must include at least one class for every student already in this batch.',
+            { code: 'BATCH_CLASS_MISMATCH' },
+          );
         }
         await Batch.updateOne({ name: currentName }, { $set: { classIds: allowed } });
       }
@@ -139,7 +157,13 @@ export async function deleteBatch(name) {
       );
     }
     await User.updateMany(studentBatch(name), { $unset: { batch: 1 } }).setOptions(includeDeleted);
-    await Batch.deleteOne({ name });
+    const deleted = await Batch.findOneAndDelete({ name }).select('_id').lean();
+    if (deleted) {
+      await User.updateMany(
+        { teacherBatchIds: deleted._id },
+        { $pull: { teacherBatchIds: deleted._id } },
+      );
+    }
   });
 }
 
@@ -164,10 +188,13 @@ export async function updateBatchStudents(name, { studentIds = [], removeStudent
     await reserveCustomBatches([name, ...toAssign.map((student) => student.batch)]);
 
     const legacyClasses = await legacyClassesByBatch(toAssign.map((student) => student.batch));
-    await assertBatchAudience(name, toAssign.map((student) => [
-      ...(student.classes ?? []),
-      legacyClasses.get(student.batch)?._id,
-    ]));
+    await assertBatchAudience(
+      name,
+      toAssign.map((student) => [
+        ...(student.classes ?? []),
+        legacyClasses.get(student.batch)?._id,
+      ]),
+    );
     for (const [code, item] of legacyClasses) {
       await User.updateMany(
         {
@@ -192,5 +219,36 @@ export async function updateBatchStudents(name, { studentIds = [], removeStudent
       assignedCount: assigned.modifiedCount,
       unassignedCount: unassigned.modifiedCount,
     };
+  });
+}
+
+export async function batchTeacherIds(name) {
+  await assertCustomName(name);
+  const batch = await Batch.findOne({ name }).select('_id').lean();
+  if (batch) return User.distinct('_id', { role: ROLES.TEACHER, teacherBatchIds: batch._id });
+  if (!(await batchExists(name))) throw ApiError.notFound('Batch not found');
+  return [];
+}
+
+export function updateBatchTeachers(name, { assign, remove }) {
+  return transaction(async () => {
+    await lockExistingBatch(name);
+    const batch = await Batch.findOne({ name }).select('_id').lean();
+    const teachers = { role: ROLES.TEACHER, deletedAt: null };
+    const ids = [...assign, ...remove];
+    if ((await User.countDocuments({ ...teachers, _id: { $in: ids } })) !== ids.length) {
+      throw ApiError.badRequest('Select teachers from this organisation');
+    }
+    if (assign.length)
+      await User.updateMany(
+        { ...teachers, _id: { $in: assign } },
+        { $addToSet: { teacherBatchIds: batch._id } },
+      );
+    if (remove.length)
+      await User.updateMany(
+        { ...teachers, _id: { $in: remove } },
+        { $pull: { teacherBatchIds: batch._id } },
+      );
+    return { name };
   });
 }

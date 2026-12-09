@@ -62,9 +62,12 @@ export function sanitizeContent(payload) {
   if (payload.explanation?.html !== undefined) {
     const { html, text } = sanitizeRichText(payload.explanation.html);
     if (text.length > STEM_TEXT_LIMIT || html.length > 20_000) {
-      throw ApiError.unprocessable('Keep the answer explanation under 4000 characters and simplify its formatting', {
-        details: [{ field: 'explanation', message: 'The answer explanation is too long' }],
-      });
+      throw ApiError.unprocessable(
+        'Keep the answer explanation under 4000 characters and simplify its formatting',
+        {
+          details: [{ field: 'explanation', message: 'The answer explanation is too long' }],
+        },
+      );
     }
     result.explanation = { media: payload.explanation.media, html: text ? html : undefined };
   }
@@ -78,10 +81,14 @@ export function assertContent({ type, stem, media = [], options, optionsInImage 
     if (type !== QUESTION_TYPES.MCQ_SINGLE || media.length !== 1) {
       throw invalid('Single choice with options in the image requires one image', 'media');
     }
-    if (options?.some((option, index) => {
-      const letter = String.fromCharCode(65 + index);
-      return option.key !== letter.toLowerCase() || option.text !== `Option ${letter}` || option.image;
-    })) {
+    if (
+      options?.some((option, index) => {
+        const letter = String.fromCharCode(65 + index);
+        return (
+          option.key !== letter.toLowerCase() || option.text !== `Option ${letter}` || option.image
+        );
+      })
+    ) {
       throw invalid('Use consecutive option letters starting at A', 'options');
     }
   }
@@ -105,7 +112,11 @@ export function assertContent({ type, stem, media = [], options, optionsInImage 
 
 /** Every image referenced by a question, including its explanation. */
 export function collectMedia({ media = [], options = [], explanation }) {
-  return [...media, ...(options ?? []).map((option) => option.image).filter(Boolean), ...(explanation?.media ?? [])];
+  return [
+    ...media,
+    ...(options ?? []).map((option) => option.image).filter(Boolean),
+    ...(explanation?.media ?? []),
+  ];
 }
 
 /**

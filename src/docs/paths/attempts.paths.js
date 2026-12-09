@@ -1,9 +1,4 @@
-import {
-  commonErrors,
-  notFound,
-  ref,
-  successResponse,
-} from '#docs/components/responses.js';
+import { commonErrors, notFound, ref, successResponse } from '#docs/components/responses.js';
 import { jsonBody, pathParams } from '#docs/zod-openapi.js';
 import {
   examIdParamSchema,
@@ -152,7 +147,7 @@ export const attemptPaths = {
       tags: [TAG],
       summary: 'Record a lockdown integrity warning',
       description: [
-        'Requires `attempt:take`. Appends a log on this student\'s attempt (e.g. left',
+        "Requires `attempt:take`. Appends a log on this student's attempt (e.g. left",
         'fullscreen). The third warning auto-submits the attempt.',
         '',
         RUNTIME_NOTE,

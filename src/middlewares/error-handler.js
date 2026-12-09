@@ -16,7 +16,8 @@ export function notFoundHandler(req, _res, next) {
 }
 
 /** Terminal error middleware. Must stay last in the stack. */
-export function errorHandler(err, req, res, _next) {
+export function errorHandler(err, req, res, next) {
+  if (res.headersSent) return next(err);
   const apiError = normalize(err);
   const log = req.log ?? logger;
 

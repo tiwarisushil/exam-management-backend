@@ -21,7 +21,11 @@ import { healthRouter } from '#modules/health/health.routes.js';
 import { mediaFiles } from '#modules/media/s3-storage.js';
 import { mediaFilesRouter, mediaRouter } from '#modules/media/media.routes.js';
 import { landingList as mockExamLandingList } from '#modules/mock-exams/mock-exam.controller.js';
-import { globalBankRouter, individualAdminRouter, individualRouter } from '#modules/individuals/individual.routes.js';
+import {
+  globalBankRouter,
+  individualAdminRouter,
+  individualRouter,
+} from '#modules/individuals/individual.routes.js';
 import { mockExamRouter } from '#modules/mock-exams/mock-exam.routes.js';
 import { notificationRouter } from '#modules/notifications/notification.routes.js';
 import { profileRouter } from '#modules/profile/profile.routes.js';

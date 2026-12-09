@@ -1,3 +1,9 @@
+import { execFile } from 'node:child_process';
+import process from 'node:process';
+import { promisify } from 'node:util';
+import { Subject } from '#modules/subjects/subject.model.js';
+import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
+import { PLATFORM_LEARNER_SCOPE } from '#modules/organisations/platform-scope.js';
 import { Types } from 'mongoose';
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -105,6 +111,7 @@ describe('exam builder', () => {
         .send({
           title: 'Term 1 Mathematics',
           subjectIds: [math.id],
+          subjectQuestionTargets: [{ subjectId: math.id, count: 3 }],
           scheduleStart: start.toISOString(),
           scheduleEnd: new Date(start.getTime() + 2 * HOUR).toISOString(),
           durationMinutes: 90,
@@ -114,6 +121,152 @@ describe('exam builder', () => {
     );
     return response.body.data;
   }
+
+  it('lists and exports one row for each filtered attempt, including students still taking the exam', async () => {
+    const exam = await createDraft();
+    const { user: first } = await createUser({ role: ROLES.STUDENT, fullName: 'Matrix First' });
+    const { user: second } = await createUser({ role: ROLES.STUDENT, fullName: 'Matrix Second' });
+    const { user: third } = await createUser({
+      role: ROLES.STUDENT,
+      fullName: 'Other Student',
+      batch: 'BATCH-B',
+    });
+    const startAt = new Date();
+    const submittedAt = new Date(+startAt + 60_000);
+    const [graded] = await ExamAttempt.create(
+      [first, second, third].map((student, index) => ({
+        examId: exam.id,
+        studentId: student.id,
+        startAt,
+        serverEndAt: new Date(+startAt + HOUR),
+        snapshotVersion: 1,
+        shuffleSeed: 'merged-results',
+        status: ['graded', 'in_progress', 'submitted'][index],
+        ...(index !== 1 ? { submittedAt } : {}),
+      })),
+    );
+    await Result.create({
+      examId: exam.id,
+      attemptId: graded.id,
+      studentId: first.id,
+      score: 2,
+      maxScore: 3,
+      gradedAt: submittedAt,
+      isPublished: true,
+    });
+    const path = prefix + '/exams/' + exam.id + '/results';
+    const query = { includeAttempts: true, search: 'Matrix', batch: 'BATCH-A' };
+    const list = () => request(app).get(path).set(auth(token));
+    const response = await list().query(query).expect(200);
+    assert.equal(response.body.meta.total, 2);
+    const [complete, active] = response.body.data;
+    assert.equal(complete.student.fullName, 'Matrix First');
+    assert.equal(complete.status, 'graded');
+    assert.equal(complete.startAt, startAt.toISOString());
+    assert.equal(complete.submittedAt, submittedAt.toISOString());
+    assert.equal(complete.score, 2);
+    assert.equal(complete.isPublished, true);
+    assert.equal(active.student.fullName, 'Matrix Second');
+    assert.equal(active.status, 'in_progress');
+    assert.equal(active.score, null);
+    assert.equal(active.isPublished, null);
+    assert.equal(
+      (
+        await list()
+          .query({ ...query, publishedOnly: true })
+          .expect(200)
+      ).body.meta.total,
+      1,
+    );
+    assert.equal(
+      (
+        await list()
+          .query({ ...query, limit: 1, page: 2 })
+          .expect(200)
+      ).body.data[0].id,
+      active.id,
+    );
+    const exported = await request(app)
+      .get(path + '/export')
+      .query(query)
+      .set(auth(token))
+      .expect(200);
+    const csvRows = exported.text.trimEnd().split('\n');
+    assert.equal(csvRows.length, 3);
+    assert.match(csvRows[0], /attemptStatus,startedAt,submittedAt$/);
+    assert.match(csvRows[1], /Matrix First.*graded/);
+    assert.match(csvRows[2], /Matrix Second.*in_progress/);
+  });
+
+  it('exports every matching result beyond the old 10,000 row limit', async () => {
+    const exam = await createDraft();
+    const gradedAt = new Date();
+    const rows = Array.from({ length: 10002 }, (_, i) => ({
+      organisationId: new Types.ObjectId(fixtureId),
+      examId: new Types.ObjectId(exam.id),
+      studentId: new Types.ObjectId(),
+      attemptId: new Types.ObjectId(),
+      score: i,
+      maxScore: 10002,
+      isPublished: i > 0,
+      gradedAt,
+    }));
+    await Result.collection.insertMany(rows);
+    const response = await request(app)
+      .get(prefix + '/exams/' + exam.id + '/results/export')
+      .query({ publishedOnly: true })
+      .set(auth(token))
+      .expect(200);
+    const scores = response.text
+      .trimEnd()
+      .split('\n')
+      .slice(1)
+      .map((line) => Number(line.split(',')[3]));
+    assert.deepEqual(
+      scores,
+      Array.from({ length: 10001 }, (_, i) => 10001 - i),
+    );
+  });
+
+  it('migrates and merges paper targets including aliases from previous runs', async () => {
+    const canonical = new Types.ObjectId();
+    const org = new Types.ObjectId(fixtureId);
+    await Subject.collection.insertOne({
+      _id: canonical,
+      organisationId: new Types.ObjectId(PLATFORM_LEARNER_SCOPE),
+      code: math.code,
+      name: math.name,
+    });
+    const alias = new Types.ObjectId();
+    await Subject.collection.insertOne({
+      _id: alias,
+      organisationId: org,
+      code: 'OLD',
+      catalogSubjectId: canonical,
+    });
+    const paper = {
+      organisationId: org,
+      subjectIds: [math._id, canonical],
+      subjectQuestionTargets: [
+        { subjectId: math._id, count: 2 },
+        { subjectId: canonical, count: 3 },
+        { subjectId: alias, count: 4 },
+      ],
+    };
+    const exam = await Exam.collection.insertOne({ ...paper });
+    const mock = await MockExam.collection.insertOne({ ...paper });
+    for (let run = 0; run < 2; run++) {
+      await promisify(execFile)(process.execPath, ['src/scripts/migrate-shared-subjects.js']);
+      for (const [model, id] of [
+        [Exam, exam.insertedId],
+        [MockExam, mock.insertedId],
+      ]) {
+        const migrated = await model.collection.findOne({ _id: id });
+        assert.deepEqual(migrated.subjectIds.map(String), [String(canonical)]);
+        assert.deepEqual(migrated.subjectQuestionTargets, [{ subjectId: canonical, count: 9 }]);
+      }
+    }
+  });
 
   const putPaper = (examId, body) =>
     request(app).put(`${prefix}/exams/${examId}/paper`).set(auth(token)).send(body);
@@ -144,7 +297,12 @@ describe('exam builder', () => {
     const mock = await request(app)
       .post(prefix + '/mock-exams')
       .set(auth(token))
-      .send({ title: 'Practice paper', subjectIds: [math.id], durationMinutes: 30 })
+      .send({
+        title: 'Practice paper',
+        subjectIds: [math.id],
+        subjectQuestionTargets: [{ subjectId: math.id, count: 3 }],
+        durationMinutes: 30,
+      })
       .expect(201);
     await request(app)
       .put(prefix + '/exams/' + exam.id + '/assignments')
@@ -202,6 +360,63 @@ describe('exam builder', () => {
     }
   });
 
+  for (const resource of ['exams', 'mock-exams']) {
+    it(
+      'requires exactly one question count per selected subject when creating ' + resource,
+      async () => {
+        const physics = await createSubject({ code: 'PHY', name: 'Physics' });
+        const start = Date.now() + 24 * HOUR;
+        const body = {
+          title: 'Two-subject paper',
+          subjectIds: [math.id, physics.id],
+          durationMinutes: 30,
+          ...(resource === 'exams' && {
+            scheduleStart: new Date(start),
+            scheduleEnd: new Date(start + HOUR),
+          }),
+        };
+        const path = prefix + '/' + resource;
+        const create = (fields) =>
+          request(app)
+            .post(path)
+            .set(auth(token))
+            .send({ ...body, ...fields });
+        const missing = await create({}).expect(422);
+        assert.ok(
+          missing.body.error.details.some((issue) => issue.field === 'body.subjectQuestionTargets'),
+        );
+
+        const first = { subjectId: math.id, count: 2 };
+        const second = { subjectId: physics.id, count: 3 };
+        for (const targets of [
+          [],
+          [first, { ...second, count: 0 }],
+          [first, { ...second, count: 1.5 }],
+        ]) {
+          await create({ subjectQuestionTargets: targets }).expect(422);
+        }
+        for (const targets of [
+          [first],
+          [first, first],
+          [first, { ...second, subjectId: new Types.ObjectId().toString() }],
+          [first, { ...second, count: 10000 }],
+        ]) {
+          const rejected = await create({ subjectQuestionTargets: targets }).expect(400);
+          assert.equal(rejected.body.error.code, 'INVALID_SUBJECT_QUESTION_TARGETS');
+        }
+        const targets = [second, first];
+        const created = await create({ subjectQuestionTargets: targets }).expect(201);
+        assert.deepEqual(created.body.data.subjectQuestionTargets, targets);
+        const edited = await request(app)
+          .patch(path + '/' + created.body.data.id)
+          .set(auth(token))
+          .send({ title: 'Revised title' })
+          .expect(200);
+        assert.deepEqual(edited.body.data.subjectQuestionTargets, targets);
+      },
+    );
+  }
+
   it('creates a draft with one empty section and explains what is missing', async () => {
     const exam = await createDraft();
 
@@ -216,6 +431,7 @@ describe('exam builder', () => {
       'HAS_STUDENTS',
       'MARKS_POSITIVE',
       'NO_EMPTY_SECTIONS',
+      'SUBJECT_QUESTION_TARGETS',
     ]);
   });
 
@@ -227,6 +443,7 @@ describe('exam builder', () => {
       .send({
         title: 'Too long',
         subjectIds: [math.id],
+        subjectQuestionTargets: [{ subjectId: math.id, count: 3 }],
         scheduleStart: start.toISOString(),
         scheduleEnd: new Date(start.getTime() + HOUR).toISOString(),
         durationMinutes: 90,
@@ -403,6 +620,7 @@ describe('exam builder', () => {
       .send({
         title: 'Practice paper',
         subjectIds: [math.id],
+        subjectQuestionTargets: [{ subjectId: math.id, count: 3 }],
         durationMinutes: 30,
         scheduleStart: exam.scheduleStart,
         scheduleEnd: exam.scheduleEnd,
@@ -475,8 +693,11 @@ describe('exam builder', () => {
     const pendingHistory = (await myResults()).body.data;
     assert.equal(pendingHistory.items[0].score, null);
     assert.equal(pendingHistory.items[0].isPublished, false);
-    await Result.updateOne({ attemptId: attempt.id }, { $set: { isPublished: true } });
+    assert.equal(pendingHistory.items[0].publishedAt, null);
+    const publishedAt = new Date(Date.now() + HOUR);
+    await Result.updateOne({ attemptId: attempt.id }, { $set: { isPublished: true, publishedAt } });
     const publishedHistory = (await myResults()).body.data;
+    assert.equal(publishedHistory.items[0].publishedAt, publishedAt.toISOString());
     assert.equal(publishedHistory.items[0].score, 4);
     assert.equal(publishedHistory.items[0].isPublished, true);
     await Question.updateOne(

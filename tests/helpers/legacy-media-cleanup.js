@@ -1,7 +1,6 @@
 import { lstat, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
-import { config } from '#config/index.js';
 import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
 import { withOrganisation } from '#modules/organisations/context.js';
@@ -9,16 +8,16 @@ import { PaperQuestionSnapshot } from '#modules/exams/paper-question-snapshot.mo
 import { Organisation } from '#modules/organisations/models.js';
 import { PLATFORM_LEARNER_SCOPE } from '#modules/organisations/platform-scope.js';
 import { PlatformQuestion, Question } from '#modules/questions/question.model.js';
-import { createLogger } from '#utils/logger.js';
 
-const log = createLogger('jobs:local-media-cleanup');
 const DAY_MS = 24 * 60 * 60_000;
 const OBJECT_ID = /^[a-f\d]{24}$/i;
 const IMAGE_NAME = /^([a-f\d]{24})-[a-z0-9-]{1,40}\.(jpg|png|gif|webp)$/;
 
 async function directories(directory) {
   try {
-    return (await readdir(directory, { withFileTypes: true })).filter((entry) => entry.isDirectory());
+    return (await readdir(directory, { withFileTypes: true })).filter((entry) =>
+      entry.isDirectory(),
+    );
   } catch (error) {
     if (error.code === 'ENOENT') return [];
     throw error;
@@ -66,8 +65,11 @@ export async function cleanOrphanedQuestionImages(directory) {
     const global = org.name === PLATFORM_LEARNER_SCOPE;
     await withOrganisation(org.name, async () => {
       const Model = global ? PlatformQuestion : Question;
-      const questions = Model.find().setOptions({ includeDeleted: true })
-        .select('media options +explanation').lean().cursor();
+      const questions = Model.find()
+        .setOptions({ includeDeleted: true })
+        .select('media options +explanation')
+        .lean()
+        .cursor();
       for await (const question of questions) {
         preserve(question);
         if (!candidates.size) break;
@@ -78,7 +80,10 @@ export async function cleanOrphanedQuestionImages(directory) {
     if (global && candidates.size) {
       for await (const tenant of Organisation.find().select('_id').lean().cursor()) {
         await withOrganisation(tenant._id, async () => {
-          const copies = PaperQuestionSnapshot.find().select('content +explanation').lean().cursor();
+          const copies = PaperQuestionSnapshot.find()
+            .select('content +explanation')
+            .lean()
+            .cursor();
           for await (const copy of copies) {
             preserve({ ...copy.content, explanation: copy.explanation });
             if (!candidates.size) break;
@@ -103,4 +108,3 @@ export async function cleanOrphanedQuestionImages(directory) {
 function ignoreMissingFile(error) {
   if (error.code !== 'ENOENT') throw error;
 }
-

@@ -5,8 +5,8 @@ import request from 'supertest';
 
 import { ROLES } from '#config/constants.js';
 import { PERMISSIONS, permissionsForRole, roleHasPermission } from '#config/permissions.js';
-import { USER_STATUS } from '#modules/users/user.model.js';
-import { createUser, PASSWORDS } from './helpers/factories.js';
+import { User, USER_STATUS } from '#modules/users/user.model.js';
+import { createSubject, createUser, PASSWORDS } from './helpers/factories.js';
 import {
   app,
   expectStatus,
@@ -60,6 +60,37 @@ describe('route authorization', () => {
 
     return response.body.data.accessToken;
   }
+
+  it('rechecks staff status, role and subject access for an existing token', async () => {
+    const subject = await createSubject();
+    const { user, email, password } = await createUser({
+      role: ROLES.TEACHER,
+      subjects: [subject.id],
+    });
+    const login = await request(app)
+      .post(prefix + '/auth/login')
+      .send({ email, password })
+      .expect(200);
+    const auth = { authorization: 'Bearer ' + login.body.data.accessToken };
+    const bank = () =>
+      request(app)
+        .get(prefix + '/questions')
+        .query({ subjectId: subject.id })
+        .set(auth);
+    await bank().expect(200);
+    await User.updateOne({ _id: user.id }, { subjects: [] });
+    await bank().expect(403);
+    await User.updateOne({ _id: user.id }, { role: ROLES.MODERATOR });
+    await request(app)
+      .get(prefix + '/subjects')
+      .set(auth)
+      .expect(403);
+    await User.updateOne({ _id: user.id }, { role: ROLES.TEACHER, status: USER_STATUS.DISABLED });
+    await request(app)
+      .get(prefix + '/subjects')
+      .set(auth)
+      .expect(403);
+  });
 
   it('blocks a student from user management', async () => {
     const token = await tokenFor(ROLES.STUDENT);
@@ -172,5 +203,20 @@ describe('route authorization', () => {
       .expect(201);
 
     assert.equal(unassigned.body.data.batch, undefined);
+    assert.equal(unassigned.body.data.academicProfile?.boardId, undefined);
+    const board = await Board.create({ code: 'STATE', name: 'State Board' });
+    const assigned = await request(app)
+      .post(`${prefix}/users`)
+      .set('authorization', `Bearer ${adminToken}`)
+      .send({
+        fullName: 'Student With Board',
+        email: 'with-board@exam.test',
+        password: PASSWORDS.valid,
+        role: ROLES.STUDENT,
+        boardId: board.id,
+      })
+      .expect(201);
+    assert.equal(assigned.body.data.academicProfile.boardId, board.id);
   });
 });
+import { Board } from '#modules/boards/board.model.js';

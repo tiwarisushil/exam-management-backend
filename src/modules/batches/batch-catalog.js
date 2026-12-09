@@ -9,10 +9,15 @@ export async function assertBatchAudience(name, studentClassLists) {
   if (!name || !studentClassLists.length) return;
   const batch = await Batch.findOne({ name }).select('classIds').lean();
   const allowed = new Set((batch?.classIds ?? []).map(String));
-  if (allowed.size && studentClassLists.some((classes) => !classes.some((id) => allowed.has(String(id))))) {
+  if (
+    allowed.size &&
+    studentClassLists.some((classes) => !classes.some((id) => allowed.has(String(id))))
+  ) {
     throw ApiError.badRequest('Students must belong to an eligible Class/Course for this batch', {
       code: 'BATCH_CLASS_MISMATCH',
-      details: [{ field: 'batch', message: 'Choose a batch that accepts the student’s Class/Course' }],
+      details: [
+        { field: 'batch', message: 'Choose a batch that accepts the student’s Class/Course' },
+      ],
     });
   }
 }

@@ -10,6 +10,7 @@ import { normalizePaperMarking, totalMarksOf } from '#modules/exams/marking.js';
 import { getMockExam } from '#modules/mock-exams/mock-exam-detail.service.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
 import {
+  authorMockFilter,
   assertEditable,
   assertPaperMatchesClasses,
   assertPaperMatchesSubjects,
@@ -19,6 +20,7 @@ import {
   preparePaperQuestions,
   toMockExamAuthorView,
 } from '#modules/mock-exams/mock-exam-rules.js';
+import { assertSubjectScope } from '#middlewares/authorize.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { purgePaperQuestionSnapshots } from '#modules/exams/paper-questions.service.js';
 import { transaction } from '#utils/transaction.js';
@@ -32,12 +34,12 @@ const log = createLogger('mock-exams');
 
 // ---------------------------------------------------------------- reads
 
-export async function listMockExams(query) {
+export async function listMockExams(query, user) {
   const { page, limit, sort, status, subjectId, classId, boardId, listedOnLanding, search } = query;
 
-  const filter = { ownerId: { $exists: false } };
+  const filter = authorMockFilter(user);
   if (status) filter.status = status;
-  if (subjectId) filter.subjectIds = subjectId;
+  if (subjectId) filter.$and = [{ subjectIds: subjectId }];
   if (classId) filter.classIds = classId;
   if (boardId) filter.$or = [{ boardIds: boardId }, { boardIds: { $exists: false }, boardId }];
   if (listedOnLanding !== undefined) filter.listedOnLanding = listedOnLanding;
@@ -104,6 +106,7 @@ export async function listLandingMockExams() {
 
 export async function createMockExam(payload, user) {
   assertSubjectQuestionTargets(payload.subjectIds, payload.subjectQuestionTargets);
+  if (user.role === 'teacher') payload.subjectIds.forEach((id) => assertSubjectScope(user, id));
   await assertSubjectsUsable(payload.subjectIds);
   await assertClassesUsable(payload.classIds);
   const boardIds = await assertBoardsUsable(selectedBoardIds(payload));
@@ -141,7 +144,7 @@ export async function createMockExam(payload, user) {
 }
 
 export async function updateMockExam(id, payload, user) {
-  const mockExam = await loadMockExam(id);
+  const mockExam = await loadMockExam(id, user);
   assertEditable(mockExam);
   assertSubjectQuestionTargets(
     payload.subjectIds ?? mockExam.subjectIds,
@@ -149,6 +152,7 @@ export async function updateMockExam(id, payload, user) {
   );
 
   if (payload.subjectIds) {
+    if (user.role === 'teacher') payload.subjectIds.forEach((id) => assertSubjectScope(user, id));
     await assertSubjectsUsable(payload.subjectIds);
     assertPaperMatchesSubjects(await paperQuestions(mockExam), payload.subjectIds);
   }
@@ -179,12 +183,15 @@ export async function updateMockExam(id, payload, user) {
 
 export async function setPaper(id, payload, user) {
   await transaction(async () => {
-    const mockExam = await loadMockExam(id);
+    const mockExam = await loadMockExam(id, user);
     assertEditable(mockExam);
 
     const sections = normalizePaperMarking(payload);
 
     const entries = sections.flatMap((section) => section.questions);
+    if (user.role === 'teacher' && entries.some((entry) => entry.source === 'global')) {
+      throw ApiError.forbidden('Choose questions from your assigned subjects');
+    }
     // Keep existing section ids so the client can refer back to them.
     const existing = new Set(mockExam.sections.map((section) => section.id));
     const storedSections = sections.map((section) => ({
@@ -229,7 +236,7 @@ export async function setPaper(id, payload, user) {
  * Feature or hide a published mock on the public landing page. Admin-only.
  */
 export async function setLandingVisibility(id, payload, user) {
-  const mockExam = await loadMockExam(id);
+  const mockExam = await loadMockExam(id, user);
 
   if (payload.listedOnLanding && mockExam.status !== EXAM_STATUS.PUBLISHED) {
     throw ApiError.conflict('Only published mock exams can appear on the landing page', {
@@ -251,7 +258,7 @@ export async function setLandingVisibility(id, payload, user) {
 }
 
 export async function deleteMockExam(id, user) {
-  const mockExam = await loadMockExam(id);
+  const mockExam = await loadMockExam(id, user);
 
   if (mockExam.status !== EXAM_STATUS.DRAFT) {
     throw ApiError.conflict('Unpublish the mock exam before deleting it', {

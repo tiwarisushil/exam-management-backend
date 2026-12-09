@@ -62,7 +62,14 @@ const envSchema = z.object({
     .transform((value) => value.replace(/\/+$/, ''))
     .optional(),
 
-  // Public SPA origin — used when logging password-reset links (no SMTP in v1).
+  SMTP_URL: z
+    .string()
+    .url()
+    .regex(/^smtps?:\/\//)
+    .optional(),
+  SMTP_FROM: z.string().email().optional(),
+
+  // Public SPA origin used in password recovery emails.
   FRONTEND_URL: z
     .string()
     .url()

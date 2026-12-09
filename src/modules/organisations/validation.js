@@ -21,7 +21,8 @@ export const branding = z.object({
       .refine(
         (url) =>
           /^https:\/\//i.test(url) ||
-          (url.startsWith(localLogoPrefix) && localLogoPath.test(url.slice(localLogoPrefix.length))),
+          (url.startsWith(localLogoPrefix) &&
+            localLogoPath.test(url.slice(localLogoPrefix.length))),
         'Use an uploaded logo or an HTTPS image URL',
       ),
   ]),
@@ -67,5 +68,9 @@ export const planInput = rates
   });
 export const organisationUpdate = branding
   .partial()
-  .extend({ enabled: z.boolean().optional(), planId: planSelection.shape.planId.optional(), customTerms: customTerms.optional() })
+  .extend({
+    enabled: z.boolean().optional(),
+    planId: planSelection.shape.planId.optional(),
+    customTerms: customTerms.optional(),
+  })
   .refine((fields) => !fields.customTerms || fields.planId, 'Select a plan for the custom terms');

@@ -23,7 +23,6 @@ Organisations registered through the public landing page receive a branded sign-
 
 Plan edits apply to new assignments and registrations. Reassign a plan to apply its current limits to an existing organisation. Limits apply immediately and new rates take effect at the next UTC month boundary. Existing organisations without an assigned plan continue on their usage-based rates. Mock exams remain outside regular exam limits and billing.
 
-
 Node.js + Express API for the online exam platform, built as a **modular monolith** in
 JavaScript ES modules. Architecture decisions come from [`../planning-and-docs`](../planning-and-docs).
 
@@ -345,3 +344,5 @@ With the SaaS demo API running locally and its Super Admin account available, ru
     node --env-file=.env.saas-demo src/scripts/seed-global-bank.js
 
 The script signs in with the demo configuration and creates missing subjects, topics, boards, classes, and text questions through the Super Admin API. It uses the same curriculum fixtures as the organisation demo seed.
+
+For production password recovery, configure `SMTP_URL` for your TLS mail relay, `SMTP_FROM` for its authorized sender, and `FRONTEND_URL` for the public SPA origin. Without a relay, the production recovery endpoint returns HTTP 503.

@@ -1,6 +1,5 @@
 import { organisationId } from '#modules/organisations/context.js';
 
-
 import { StatusCodes } from 'http-status-codes';
 
 import { config } from '#config/index.js';

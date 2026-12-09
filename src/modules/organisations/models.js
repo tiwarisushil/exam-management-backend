@@ -27,7 +27,12 @@ export const Plan = model(
       ...planFields,
       name: { type: String, required: true, unique: true },
       available: { type: Boolean, default: true },
-      audience: { type: String, enum: ['organisation', 'individual'], default: 'organisation', immutable: true },
+      audience: {
+        type: String,
+        enum: ['organisation', 'individual'],
+        default: 'organisation',
+        immutable: true,
+      },
     },
     { timestamps: true },
   ),
@@ -53,7 +58,7 @@ export const Organisation = model(
     {
       slug: { type: String, required: true, immutable: true, unique: true },
       name: { type: String, required: true },
-      themeColor: { type: String, default: '#4f5fe8' },
+      themeColor: { type: String, default: '#ff9b60' },
       tagline: { type: String, default: '' },
       logoUrl: { type: String, default: '' },
       enabled: { type: Boolean, default: true },
