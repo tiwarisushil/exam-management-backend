@@ -48,6 +48,7 @@ export function toMockExamAuthorView(mockExam) {
   if (view.settings) view.settings = toMockSettings(view.settings);
   if (inPlatformScope()) {
     delete view.organisationAudience;
+    delete view.excludedStudentIds;
   } else {
     delete view.eligibility;
     delete view.planIds;

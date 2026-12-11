@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import process from 'node:process';
 import { promisify } from 'node:util';
+import { SchoolClass } from '#modules/classes/class.model.js';
 import { Subject } from '#modules/subjects/subject.model.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { PLATFORM_LEARNER_SCOPE } from '#modules/organisations/platform-scope.js';
@@ -20,7 +21,7 @@ import { after, before, beforeEach, describe, fixtureId, it } from './helpers/te
 
 import request from 'supertest';
 
-import { REDIS_KEYS, ROLES } from '#config/constants.js';
+import { ATTEMPT_SOURCE, REDIS_KEYS, ROLES } from '#config/constants.js';
 import { getRedis } from '#loaders/redis.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
 import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
@@ -234,7 +235,8 @@ describe('exam builder', () => {
     await Subject.collection.insertOne({
       _id: canonical,
       organisationId: new Types.ObjectId(PLATFORM_LEARNER_SCOPE),
-      code: math.code,
+      // Exercise name matching with distinct codes so the fixture also works with the legacy index.
+      code: 'MATH-CATALOG',
       name: math.name,
     });
     const alias = new Types.ObjectId();
@@ -538,6 +540,238 @@ describe('exam builder', () => {
     assert.equal(mismatch.body.error.code, 'QUESTION_SUBJECT_MISMATCH');
   });
 
+  it('publishes to batches and classes and updates bulk bans on both published paper types', async () => {
+    const group = await SchoolClass.create({ code: 'CLASSONE', name: 'Class One' });
+    const banned = await createUser({
+      role: ROLES.STUDENT,
+      batch: 'BATCH-A',
+      classes: [group._id],
+    });
+    const included = await createUser({
+      role: ROLES.STUDENT,
+      batch: 'BATCH-B',
+      classes: [group._id],
+    });
+    const outsider = await createUser({ role: ROLES.STUDENT, batch: 'BATCH-C' });
+    const disabled = await createUser({ role: ROLES.STUDENT, batch: 'BATCH-A' });
+    await User.updateOne({ _id: disabled.user.id }, { $set: { status: 'disabled' } });
+    const audience = {
+      mode: 'groups',
+      batches: ['BATCH-A'],
+      classIds: [group.id],
+      excludedStudentIds: [banned.user.id],
+    };
+
+    const exam = await createDraft();
+    const mock = (
+      await request(app)
+        .post(prefix + '/mock-exams')
+        .set(auth(token))
+        .send({
+          title: 'Practice paper',
+          subjectIds: [math.id],
+          subjectQuestionTargets: [{ subjectId: math.id, count: 3 }],
+          durationMinutes: 30,
+        })
+        .expect(201)
+    ).body.data;
+
+    for (const [resource, paper] of [
+      ['exams', exam],
+      ['mock-exams', mock],
+    ]) {
+      const path = `${prefix}/${resource}/${paper.id}`;
+      const roster = await request(app)
+        .post(`${prefix}/${resource}/audience-students`)
+        .set(auth(token))
+        .send({ batches: audience.batches, classIds: audience.classIds })
+        .expect(200);
+      const ids = roster.body.data.map(({ id }) => id);
+      assert.equal(ids.filter((id) => id === banned.user.id).length, 1);
+      assert.ok(ids.includes(included.user.id));
+      assert.ok(!ids.includes(outsider.user.id));
+      assert.equal(roster.body.data.find(({ id }) => id === disabled.user.id)?.status, 'disabled');
+
+      await request(app)
+        .put(path + '/paper')
+        .set(auth(token))
+        .send(sectionPaper())
+        .expect(200);
+      await request(app)
+        .post(path + '/publish')
+        .set(auth(token))
+        .send({
+          audience: { ...audience, excludedStudentIds: [outsider.user.id] },
+        })
+        .expect(400);
+      const published = await request(app)
+        .post(path + '/publish')
+        .set(auth(token))
+        .field('audience', JSON.stringify(audience))
+        .expect(200);
+      assert.deepEqual(published.body.data.excludedStudentIds, [banned.user.id]);
+      const publishedRoster = (
+        await request(app)
+          .get(path + '/audience')
+          .set(auth(token))
+          .expect(200)
+      ).body.data;
+      assert.equal(publishedRoster.students.find(({ id }) => id === banned.user.id)?.banned, true);
+      assert.equal(
+        publishedRoster.students.find(({ id }) => id === included.user.id)?.banned,
+        false,
+      );
+      assert.deepEqual(publishedRoster.classes, [{ code: group.code, name: group.name }]);
+      assert.ok(!publishedRoster.students.some(({ id }) => id === outsider.user.id));
+    }
+
+    async function studentAuth({ email, password }) {
+      const login = await request(app)
+        .post(prefix + '/auth/login')
+        .send({ email, password })
+        .expect(200);
+      return auth(login.body.data.accessToken);
+    }
+
+    const bannedAuth = await studentAuth(banned);
+    const includedAuth = await studentAuth(included);
+    const mine = async (headers) =>
+      (
+        await request(app)
+          .get(prefix + '/attempts/mine')
+          .set(headers)
+          .expect(200)
+      ).body.data.items;
+    assert.equal((await mine(bannedAuth)).length, 0);
+    assert.equal((await mine(includedAuth)).length, 1);
+
+    await request(app)
+      .patch(`${prefix}/exams/${exam.id}/applications-open`)
+      .set(auth(token))
+      .send({ applicationsOpen: true })
+      .expect(200);
+    await request(app)
+      .post(`${prefix}/attempts/applications/${exam.id}`)
+      .set(bannedAuth)
+      .send({})
+      .expect(403);
+    await Exam.updateOne(
+      { _id: exam.id },
+      { $set: { scheduleStart: new Date(Date.now() - HOUR) } },
+    );
+    await request(app).post(`${prefix}/attempts/${exam.id}/start`).set(bannedAuth).expect(403);
+    const examAttempt = await request(app)
+      .post(`${prefix}/attempts/${exam.id}/start`)
+      .set(includedAuth)
+      .expect(201);
+
+    const mockPath = `${prefix}/attempts/mock/${mock.id}`;
+    await request(app)
+      .post(mockPath + '/enrol')
+      .set(bannedAuth)
+      .expect(404);
+    await request(app)
+      .post(mockPath + '/start')
+      .set(bannedAuth)
+      .expect(404);
+    await request(app)
+      .post(mockPath + '/enrol')
+      .set(includedAuth)
+      .expect(201);
+    const mockAttempt = await request(app)
+      .post(mockPath + '/start')
+      .set(includedAuth)
+      .expect(201);
+
+    for (const [resource, paper, attempt] of [
+      ['exams', exam, examAttempt],
+      ['mock-exams', mock, mockAttempt],
+    ]) {
+      const audiencePath = `${prefix}/${resource}/${paper.id}/audience`;
+      const banPath = `${audiencePath}/students`;
+      const attemptPath = `${prefix}/attempts/${attempt.body.data.id}`;
+      const selected = [included.user.id, disabled.user.id];
+      const setBan = (banned, studentIds = selected, headers = auth(token)) =>
+        request(app).patch(banPath).set(headers).send({ banned, studentIds });
+
+      await setBan(true, selected, includedAuth).expect(403);
+      const invalid = new Types.ObjectId().toString();
+      await setBan(true, [...selected, invalid]).expect(404);
+      const unchanged = await request(app).get(audiencePath).set(auth(token)).expect(200);
+      assert.deepEqual(
+        unchanged.body.data.students.filter(({ banned }) => banned).map(({ id }) => id),
+        [banned.user.id],
+      );
+
+      const bulk = await setBan(true, [...selected, included.user.id.toUpperCase()]).expect(200);
+      assert.deepEqual(bulk.body.data, { studentIds: selected, banned: true });
+      const updatedRoster = await request(app).get(audiencePath).set(auth(token)).expect(200);
+      const bannedIds = updatedRoster.body.data.students
+        .filter(({ banned }) => banned)
+        .map(({ id }) => id);
+      assert.deepEqual(new Set(bannedIds), new Set([...selected, banned.user.id]));
+      const [read, status, save] = await Promise.all([
+        request(app)
+          .get(attemptPath + '/paper')
+          .set(includedAuth)
+          .expect(403),
+        request(app)
+          .get(attemptPath + '/status')
+          .set(includedAuth)
+          .expect(403),
+        request(app)
+          .put(attemptPath + '/answers')
+          .set(includedAuth)
+          .send({
+            answers: [{ questionId: questions[0].id, value: 'b' }],
+            clientSavedAt: new Date().toISOString(),
+          })
+          .expect(403),
+      ]);
+      for (const response of [read, status, save]) {
+        assert.equal(response.body.error.code, 'PAPER_ACCESS_REVOKED');
+      }
+      await request(app)
+        .post(attemptPath + '/submit')
+        .set(includedAuth)
+        .send({})
+        .expect(403);
+
+      await setBan(false).expect(200);
+      const reopened = await request(app)
+        .get(attemptPath + '/status')
+        .set(includedAuth)
+        .expect(200);
+      assert.equal(reopened.body.data.status, 'in_progress');
+      await request(app)
+        .get(attemptPath + '/paper')
+        .set(includedAuth)
+        .expect(200);
+      const detail = await request(app)
+        .get(`${prefix}/${resource}/${paper.id}`)
+        .set(auth(token))
+        .expect(200);
+      assert.equal(detail.body.data.snapshotVersion, 1);
+      assert.deepEqual(detail.body.data.excludedStudentIds, [banned.user.id]);
+    }
+
+    // An admin can still clear an earlier ban after a student leaves the selected audience.
+    await User.updateOne({ _id: banned.user.id }, { $set: { batch: 'BATCH-C', classes: [] } });
+    const mockAudiencePath = `${prefix}/mock-exams/${mock.id}/audience`;
+    const changed = await request(app).get(mockAudiencePath).set(auth(token)).expect(200);
+    assert.deepEqual(
+      changed.body.data.outsideAudience.map(({ id }) => id),
+      [banned.user.id],
+    );
+    await request(app)
+      .patch(`${mockAudiencePath}/students/${banned.user.id}`)
+      .set(auth(token))
+      .send({ banned: false })
+      .expect(200);
+    const updated = await request(app).get(mockAudiencePath).set(auth(token)).expect(200);
+    assert.deepEqual(updated.body.data.outsideAudience, []);
+  });
+
   it('publishes a sectioned snapshot with resolved marks and image URLs', async () => {
     const explanation = { html: '<p>Adding <strong>two and two</strong> gives four.</p>' };
     await Question.updateOne({ _id: questions[0].id }, { $set: { explanation } });
@@ -694,12 +928,40 @@ describe('exam builder', () => {
     assert.equal(pendingHistory.items[0].score, null);
     assert.equal(pendingHistory.items[0].isPublished, false);
     assert.equal(pendingHistory.items[0].publishedAt, null);
+    const myAnalytics = (query = {}) =>
+      request(app).get(`${prefix}/attempts/analytics/mine`).query(query).set(studentAuth).expect(200);
+    const pendingAnalytics = (await myAnalytics()).body.data;
+    assert.equal(pendingAnalytics.summary.started, 1);
+    assert.equal(pendingAnalytics.summary.scored, 0);
+    assert.equal(pendingAnalytics.items[0].score, null);
+    assert.deepEqual(pendingAnalytics.trend, []);
+    assert.deepEqual(pendingAnalytics.distribution, []);
+    assert.deepEqual(pendingAnalytics.subjects, []);
     const publishedAt = new Date(Date.now() + HOUR);
     await Result.updateOne({ attemptId: attempt.id }, { $set: { isPublished: true, publishedAt } });
     const publishedHistory = (await myResults()).body.data;
     assert.equal(publishedHistory.items[0].publishedAt, publishedAt.toISOString());
     assert.equal(publishedHistory.items[0].score, 4);
     assert.equal(publishedHistory.items[0].isPublished, true);
+    const mockAttempt = await ExamAttempt.create({
+      sourceType: ATTEMPT_SOURCE.MOCK_EXAM,
+      mockExamId: mock.body.data.id,
+      studentId: student.id,
+      snapshotVersion: 1,
+      startAt: new Date(),
+      serverEndAt: new Date(Date.now() + HOUR),
+      shuffleSeed: 'student-analytics-mock',
+    });
+    const combined = (await myAnalytics()).body.data;
+    assert.equal(combined.summary.started, 2);
+    assert.equal(combined.summary.scored, 1);
+    assert.equal(combined.subjects.length, 1);
+    assert.equal(combined.trend[0]._id, attempt.id);
+    const mockAnalytics = (await myAnalytics({ sourceType: ATTEMPT_SOURCE.MOCK_EXAM })).body.data;
+    assert.deepEqual(mockAnalytics.items.map((row) => row.attemptId), [mockAttempt.id]);
+    const exams = (await myAnalytics({ sourceType: ATTEMPT_SOURCE.EXAM })).body.data;
+    assert.deepEqual(exams.items.map((row) => row.attemptId), [attempt.id]);
+    assert.equal((await myAnalytics({ dateFrom: '2099-01-01' })).body.data.summary.started, 0);
     await Question.updateOne(
       { _id: questions[0].id },
       { $set: { explanation: { text: 'Later edit.' } } },

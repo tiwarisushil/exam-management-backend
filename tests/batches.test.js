@@ -135,7 +135,10 @@ describe('organisation batch management', () => {
     await request(app).patch(audience).set(auth).send({ batches: [] }).expect(expect(200));
     await request(app).delete(path).query({ name: 'Studio 10' }).set(auth).expect(expect(204));
     const remaining = data(await request(app).get(path).set(auth).expect(expect(200)));
-    assert.deepEqual(remaining, [{ name: 'Other group', studentCount: 2, activeStudentCount: 2 }]);
+    assert.equal(remaining.length, 1);
+    const { createdAt, ...remainingBatch } = remaining[0];
+    assert.ok(Number.isFinite(Date.parse(createdAt)));
+    assert.deepEqual(remainingBatch, { name: 'Other group', studentCount: 2, activeStudentCount: 2 });
     await request(app).delete(path).query({ name: 'Other group' }).set(auth).expect(expect(204));
     assert.equal(
       await User.countDocuments({ _id: { $in: [first.id, second.id] }, batch: { $exists: false } }),

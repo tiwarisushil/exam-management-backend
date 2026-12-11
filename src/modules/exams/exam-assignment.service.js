@@ -7,6 +7,7 @@ import {
   studentGroupConditions,
 } from '#modules/classes/student-placement.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
+import { Exam } from '#modules/exams/exam.model.js';
 import { loadExam } from '#modules/exams/exam-rules.js';
 import { User, USER_STATUS } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
@@ -15,7 +16,7 @@ import { transaction } from '#utils/transaction.js';
 /** Who may sit an exam: individual students and whole batches. */
 
 export async function getAssignments(id) {
-  await loadExam(id);
+  const exam = await loadExam(id);
 
   const assignments = await ExamAssignment.find({ examId: id })
     .populate('studentId', 'fullName email batch status')
@@ -37,7 +38,7 @@ export async function getAssignments(id) {
   return {
     students,
     batches: batchNames.map((batch) => ({ batch, studentCount: batchCounts.get(batch) ?? 0 })),
-    reachableStudents: await countReachableStudents(id),
+    reachableStudents: await countReachableStudents(id, exam.excludedStudentIds),
   };
 }
 
@@ -116,34 +117,40 @@ export async function setAssignments(id, { studentIds, batches }, user) {
 
     await reserveCustomBatches(uniqueBatches);
 
-    const wanted = [
-      ...uniqueStudents.map((studentId) => ({ key: `student:${studentId}`, studentId })),
-      ...uniqueBatches.map((batch) => ({ key: `batch:${batch}`, batch })),
-    ];
-    const wantedKeys = new Set(wanted.map((entry) => entry.key));
-
-    const existing = await ExamAssignment.find({ examId: id }).select('studentId batch');
-    const existingKeys = new Set(existing.map(assignmentKey));
-
-    const toAdd = wanted.filter((entry) => !existingKeys.has(entry.key));
-    const toRemove = existing.filter((entry) => !wantedKeys.has(assignmentKey(entry)));
-
-    if (toAdd.length > 0) {
-      await ExamAssignment.insertMany(
-        toAdd.map(({ studentId, batch }) => ({
-          examId: id,
-          studentId,
-          batch,
-          assignedBy: user.id,
-        })),
-      );
-    }
-    if (toRemove.length > 0) {
-      await ExamAssignment.deleteMany({ _id: { $in: toRemove.map((entry) => entry._id) } });
-    }
+    // Serialize assignment edits with publication, which saves the same exam.
+    await Exam.updateOne({ _id: id }, { $set: { updatedBy: user.id } });
+    await replaceAssignmentRows(id, uniqueStudents, uniqueBatches, user);
   });
 
   return getAssignments(id);
+}
+
+export async function replaceAssignmentRows(id, uniqueStudents, uniqueBatches, user) {
+  const wanted = [
+    ...uniqueStudents.map((studentId) => ({ key: `student:${studentId}`, studentId })),
+    ...uniqueBatches.map((batch) => ({ key: `batch:${batch}`, batch })),
+  ];
+  const wantedKeys = new Set(wanted.map((entry) => entry.key));
+
+  const existing = await ExamAssignment.find({ examId: id }).select('studentId batch');
+  const existingKeys = new Set(existing.map(assignmentKey));
+
+  const toAdd = wanted.filter((entry) => !existingKeys.has(entry.key));
+  const toRemove = existing.filter((entry) => !wantedKeys.has(assignmentKey(entry)));
+
+  if (toAdd.length > 0) {
+    await ExamAssignment.insertMany(
+      toAdd.map(({ studentId, batch }) => ({
+        examId: id,
+        studentId,
+        batch,
+        assignedBy: user.id,
+      })),
+    );
+  }
+  if (toRemove.length > 0) {
+    await ExamAssignment.deleteMany({ _id: { $in: toRemove.map((entry) => entry._id) } });
+  }
 }
 
 function assignmentKey(entry) {
@@ -186,17 +193,23 @@ function countActiveClassStudents(item) {
   });
 }
 
-/** Distinct active students reached through direct and batch assignments. */
-export async function countReachableStudents(examId) {
+export async function getAssignmentTargets(examId) {
   const assignments = await ExamAssignment.find({ examId }).select('studentId batch').lean();
-  const studentIds = assignments.filter((entry) => entry.studentId).map((entry) => entry.studentId);
-  const batches = assignments.filter((entry) => entry.batch).map((entry) => entry.batch);
+  return {
+    studentIds: assignments.filter((entry) => entry.studentId).map((entry) => entry.studentId),
+    batches: assignments.filter((entry) => entry.batch).map((entry) => entry.batch),
+  };
+}
 
+/** Distinct active students reached through direct and batch assignments. */
+export async function countReachableStudents(examId, excludedStudentIds = []) {
+  const { studentIds, batches } = await getAssignmentTargets(examId);
   if (studentIds.length === 0 && batches.length === 0) return 0;
 
   return User.countDocuments({
     role: ROLES.STUDENT,
     status: USER_STATUS.ACTIVE,
+    _id: { $nin: excludedStudentIds },
     $or: [{ _id: { $in: studentIds } }, ...(await studentGroupConditions(batches))],
   });
 }

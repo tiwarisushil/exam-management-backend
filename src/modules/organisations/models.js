@@ -51,6 +51,10 @@ const subscription = new Schema(
   },
   { _id: false },
 );
+const loginPage = new Schema(
+  { title: String, message: String, panelColor: String, accentColor: String },
+  { _id: false },
+);
 
 export const Organisation = model(
   'Organisation',
@@ -60,6 +64,7 @@ export const Organisation = model(
       name: { type: String, required: true },
       themeColor: { type: String, default: '#ff9b60' },
       tagline: { type: String, default: '' },
+      loginPage: { type: loginPage, default: undefined },
       logoUrl: { type: String, default: '' },
       enabled: { type: Boolean, default: true },
       subscription: { type: subscription, required: true },

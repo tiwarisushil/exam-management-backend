@@ -1,3 +1,4 @@
+import { dateBounds } from '#utils/date-range.js';
 import { transaction } from '#utils/transaction.js';
 import { isSeat, recordUsage } from '#modules/organisations/billing.js';
 import { purgeBoard } from '#modules/boards/board.service.js';
@@ -116,9 +117,10 @@ export async function getBinSummary() {
 }
 
 /** One page of a kind of record in the bin, most recently deleted first. */
-export async function listBinItems(type, { page, limit }) {
+export async function listBinItems(type, query) {
+  const { page, limit } = query;
   const { Model, populate = [] } = BIN_TYPES[type];
-  const filter = { deletedAt: { $ne: null } };
+  const filter = { deletedAt: { $ne: null, ...dateBounds(query) } };
   const { skip } = toMongoPagination({ page, limit });
 
   const [items, total] = await Promise.all([

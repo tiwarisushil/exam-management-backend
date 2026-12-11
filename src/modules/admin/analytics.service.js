@@ -17,6 +17,8 @@ import { Board } from '#modules/boards/board.model.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
 import { listBatches } from '#modules/batches/batch.service.js';
 import { ApiError } from '#utils/api-error.js';
+import { DATE_FIELDS, withDateRange } from '#utils/date-range.js';
+import { getIndividualPerformance } from '#modules/reports/individual-performance.service.js';
 import { objectIdSchema } from '#utils/validators.js';
 import { paginationQuerySchema } from '#utils/pagination.js';
 import { anyFieldContains } from '#utils/search.js';
@@ -36,14 +38,30 @@ export const analyticsQuery = paginationQuerySchema.extend({
   view: z.enum(['overview', 'students', 'exams', 'teachers', 'curriculum']).default('overview'),
   id: objectIdSchema.optional(),
 });
-export const platformAnalyticsQuery = paginationQuerySchema
-  .extend({
+const scoreBound = z
+  .string()
+  .regex(/^\d{1,3}(?:\.\d{1,2})?$/, 'Use a percentage with up to two decimal places')
+  .transform(Number)
+  .pipe(z.number().min(0).max(100));
+
+export const scoreRangeQuery = analyticsQuery
+  .pick({ days: true, batch: true, source: true, id: true })
+  .extend({ min: scoreBound, max: scoreBound })
+  .refine(({ min, max }) => min <= max, {
+    path: ['max'],
+    message: 'Maximum percentage must be at least the minimum',
+  });
+
+export const platformAnalyticsQuery = withDateRange(
+  paginationQuerySchema.extend({
     view: z.enum(['overview', 'organisations', 'individuals', 'mock-results']).default('overview'),
     days: z.enum(['30', '90']).default('90').transform(Number),
     mockExamId: objectIdSchema.optional(),
     id: objectIdSchema.optional(),
     search: z.string().trim().max(120).default(''),
-  })
+  }),
+  DATE_FIELDS.attempts,
+)
   .refine(({ view, id }) => view !== 'overview' || !id, {
     path: ['id'],
     message: 'Select a detail view when supplying an id',
@@ -141,6 +159,54 @@ function resultMetrics(match) {
     average: row.scores[0]?.average ?? null,
     distribution: row.distribution,
   }));
+}
+
+async function analyticsStudentScope(batch) {
+  if (!batch) return {};
+  return { studentId: { $in: await User.distinct('_id', { role: ROLES.STUDENT, batch }) } };
+}
+
+async function findAnalyticsPaper(id, mock) {
+  const paper = await (mock ? MockExam : Exam)
+    .findOne({ _id: id, ...(mock ? managedMockFilter : {}) })
+    .select('title status')
+    .lean();
+  if (!paper) throw ApiError.notFound('Exam not found');
+  return paper;
+}
+
+export async function organisationScoreRange({ days, batch, source, id, min, max }) {
+  const mock = source === 'mock_exam';
+  const [students, paper] = await Promise.all([
+    analyticsStudentScope(batch),
+    id ? findAnalyticsPaper(id, mock) : null,
+  ]);
+  const paperScope = paper
+    ? { [mock ? 'mockExamId' : 'examId']: paper._id }
+    : sourceFilter(source);
+  const [range] = await Result.aggregate([
+    {
+      $match: {
+        ...paperScope,
+        ...students,
+        gradedAt: { $gte: windowStart(days) },
+        maxScore: { $gt: 0 },
+      },
+    },
+    { $project: { percentage: { $round: [scorePercent, 2] } } },
+    {
+      $group: {
+        _id: null,
+        total: { $sum: 1 },
+        count: {
+          $sum: {
+            $cond: [{ $and: [{ $gte: ['$percentage', min] }, { $lte: ['$percentage', max] }] }, 1, 0],
+          },
+        },
+      },
+    },
+  ]);
+  return { count: range?.count ?? 0, total: range?.total ?? 0 };
 }
 
 async function pageOf(model, filter, query, fields) {
@@ -269,12 +335,9 @@ export async function organisationAnalytics(query) {
       mock ? MockExam : Exam,
       mock ? managedMockFilter : {},
       query,
-      'title status createdAt',
+      mock ? 'title thumbnailUrl status createdAt' : 'title status createdAt',
     );
   }
-  const students = query.batch
-    ? { studentId: { $in: await User.distinct('_id', learnerFilter) } }
-    : {};
   if (query.view === 'students') {
     const student = await User.findOne({ ...learnerFilter, _id: query.id })
       .select('_id')
@@ -311,15 +374,11 @@ export async function organisationAnalytics(query) {
     };
   }
 
-  let examFilter = {};
+  const students = await analyticsStudentScope(query.batch);
   if (query.view === 'exams') {
     const mock = query.source === 'mock_exam';
-    const exam = await (mock ? MockExam : Exam)
-      .findOne({ _id: query.id, ...(mock ? managedMockFilter : {}) })
-      .select('title status')
-      .lean();
-    if (!exam) throw ApiError.notFound('Exam not found');
-    examFilter = { [mock ? 'mockExamId' : 'examId']: exam._id };
+    const exam = await findAnalyticsPaper(query.id, mock);
+    const examFilter = { [mock ? 'mockExamId' : 'examId']: exam._id };
     const attemptFilter = { ...students, startAt: { $gte: start } };
     const [attempts, results, matrix] = await Promise.all([
       attemptMetrics({ ...examFilter, ...attemptFilter }),
@@ -608,13 +667,17 @@ async function recentMockActivity(enrolments, firstAttempts) {
   if (activity.length === 0) return [];
   const papers = await MockExam.find({ _id: { $in: activity.map(({ mockExamId }) => mockExamId) } })
     .setOptions({ includeDeleted: true })
-    .select('title')
+    .select('title thumbnailUrl')
     .lean();
-  const titles = new Map(papers.map(({ _id, title }) => [String(_id), title]));
-  return activity.map((event) => ({
-    ...event,
-    title: titles.get(String(event.mockExamId)) ?? 'Unavailable mock',
-  }));
+  const byId = new Map(papers.map((paper) => [String(paper._id), paper]));
+  return activity.map((event) => {
+    const paper = byId.get(String(event.mockExamId));
+    return {
+      ...event,
+      title: paper?.title ?? 'Unavailable mock',
+      thumbnailUrl: paper?.thumbnailUrl,
+    };
+  });
 }
 
 function nameFilter(field, search) {
@@ -681,7 +744,7 @@ async function platformIndividuals(query) {
 
   const { boardId, classId } = individual.academicProfile ?? {};
   const studentId = individual._id;
-  const [board, course, mocksEnrolled, [attempted], enrolments] = await Promise.all([
+  const [board, course, mocksEnrolled, [attempted], enrolments, performance] = await Promise.all([
     boardId ? Board.findById(boardId).select('name').lean() : null,
     classId ? SchoolClass.findById(classId).select('name').lean() : null,
     MockExamEnrolment.countDocuments({ studentId }),
@@ -700,6 +763,7 @@ async function platformIndividuals(query) {
       .sort({ enrolledAt: -1, _id: 1 })
       .limit(recentMockLimit)
       .lean(),
+    getIndividualPerformance(studentId, query),
   ]);
   return {
     individual: { ...individual, board: board?.name ?? null, course: course?.name ?? null },
@@ -708,6 +772,7 @@ async function platformIndividuals(query) {
       mocksAttempted: attempted.total[0]?.count ?? 0,
     },
     activity: await recentMockActivity(enrolments, attempted.recent),
+    performance,
   };
 }
 

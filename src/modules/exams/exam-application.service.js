@@ -2,6 +2,7 @@ import { EXAM_STATUS, ROLES } from '#config/constants.js';
 import { studentAssignmentGroups } from '#modules/classes/student-placement.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
 import { loadExam } from '#modules/exams/exam-rules.js';
+import { isExcludedFromPaper } from '#modules/exams/paper-audience.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import { User, USER_STATUS } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
@@ -19,10 +20,11 @@ export async function listOpenExamsForStudent(studentId) {
   const exams = await Exam.find({
     status: EXAM_STATUS.PUBLISHED,
     applicationsOpen: true,
+    excludedStudentIds: { $ne: student._id },
     scheduleEnd: { $gt: now },
   })
     .select(
-      'title description subjectIds classIds scheduleStart scheduleEnd durationMinutes totalMarks applicationsOpen',
+      'title thumbnailUrl description subjectIds classIds scheduleStart scheduleEnd durationMinutes totalMarks applicationsOpen',
     )
     .populate('subjectIds', 'code name')
     .populate('classIds', 'code name')
@@ -49,6 +51,7 @@ export async function listOpenExamsForStudent(studentId) {
       id,
       kind: 'exam',
       title: exam.title,
+      thumbnailUrl: exam.thumbnailUrl ?? null,
       description: exam.description ?? '',
       subjectIds: (exam.subjectIds ?? []).map(serializeRef),
       classIds: (exam.classIds ?? []).map(serializeRef),
@@ -71,6 +74,9 @@ export async function applyToExam(examId, user) {
     throw ApiError.conflict('This exam is not open for self-enrolment', {
       code: 'APPLICATIONS_CLOSED',
     });
+  }
+  if (isExcludedFromPaper(exam, student._id)) {
+    throw ApiError.forbidden('You are not eligible for this exam', { code: 'NOT_ASSIGNED' });
   }
   if (exam.scheduleEnd <= new Date()) {
     throw ApiError.conflict('The exam window has closed', { code: 'EXAM_CLOSED' });

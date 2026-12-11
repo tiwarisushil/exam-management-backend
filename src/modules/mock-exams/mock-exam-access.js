@@ -1,5 +1,6 @@
 import { ROLES } from '#config/constants.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
+import { isExcludedFromPaper } from '#modules/exams/paper-audience.js';
 import { ApiError } from '#utils/api-error.js';
 
 export async function resolveMockClasses(learner, mocks) {
@@ -20,6 +21,8 @@ export async function resolveMockClasses(learner, mocks) {
 }
 
 export function mockAccess(mock, learner, classes) {
+  if (isExcludedFromPaper(mock, learner._id)) return 'hidden';
+
   if (mock.ownerId) {
     return learner.role === ROLES.INDIVIDUAL && String(mock.ownerId) === String(learner._id)
       ? 'available'

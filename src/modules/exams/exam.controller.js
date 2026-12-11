@@ -44,7 +44,11 @@ export const setAssignments = asyncHandler(async (req, res) =>
 );
 
 export const publish = asyncHandler(async (req, res) =>
-  sendSuccess(res, await publishService.publishExam(req.params.id, req.user)),
+  sendSuccess(res, await publishService.publishExam(req.params.id, req.user, req.publication.thumbnail, req.publication.audience)),
+);
+
+export const replaceThumbnail = asyncHandler(async (req, res) =>
+  sendSuccess(res, await publishService.replaceThumbnail(req.params.id, req.user, req.body)),
 );
 
 export const remove = asyncHandler(async (req, res) => {

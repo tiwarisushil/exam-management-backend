@@ -17,6 +17,7 @@ import {
 
 export const authRouter = Router();
 export const authSessionRouter = Router();
+export const sessionRoutes = Router();
 
 // Tight, dedicated budget: the login herd at T-15m must not reach bcrypt unchecked.
 authSessionRouter.use(authLimiter);
@@ -32,7 +33,6 @@ authRouter.post(
 );
 
 authSessionRouter.post('/login', validate({ body: loginSchema }), controller.login);
-authSessionRouter.post('/refresh', validate({ body: refreshSchema }), controller.refresh);
 authSessionRouter.post(
   '/forgot-password',
   validate({ body: forgotPasswordSchema }),
@@ -44,16 +44,17 @@ authSessionRouter.post(
   controller.resetPassword,
 );
 
-authSessionRouter.use(authenticate);
-
-authSessionRouter.get('/me', controller.me);
-authSessionRouter.get('/sessions', controller.sessions);
-authSessionRouter.post('/logout', controller.logout);
-authSessionRouter.post('/logout-all', controller.logoutAll);
 authSessionRouter.post(
   '/change-password',
+  authenticate,
   validate({ body: changePasswordSchema }),
   controller.changePassword,
 );
+sessionRoutes.post('/refresh', validate({ body: refreshSchema }), controller.refresh);
+sessionRoutes.get('/me', authenticate, controller.me);
+sessionRoutes.get('/sessions', authenticate, controller.sessions);
+sessionRoutes.post('/logout', authenticate, controller.logout);
+sessionRoutes.post('/logout-all', authenticate, controller.logoutAll);
 
+authSessionRouter.use(sessionRoutes);
 authRouter.use(authSessionRouter);

@@ -1,3 +1,4 @@
+import { DATE_FIELDS, dateMatch } from '#utils/date-range.js';
 import { transaction } from '#utils/transaction.js';
 import { isSeat, recordUsage } from '#modules/organisations/billing.js';
 import { ROLES } from '#config/constants.js';
@@ -39,7 +40,7 @@ export async function listUsers(query) {
     search,
   } = query;
 
-  const filter = {};
+  const filter = dateMatch(query, DATE_FIELDS.accounts);
   if (role) filter.role = role;
   if (status) filter.status = status;
   const batchFilter = {};

@@ -11,7 +11,8 @@ import { curriculumMetricsRouter } from '#modules/admin/admin.routes.js';
 import { PaperQuestionSnapshot } from '#modules/exams/paper-question-snapshot.model.js';
 import { attemptRouter } from '#modules/attempts/attempt.routes.js';
 import * as auth from '#modules/auth/auth.controller.js';
-import { authSessionRouter } from '#modules/auth/auth.routes.js';
+import { sessionRoutes } from '#modules/auth/auth.routes.js';
+import { startSession } from '#modules/auth/auth.service.js';
 import { boardRouter } from '#modules/boards/board.routes.js';
 import { classRouter } from '#modules/classes/class.routes.js';
 import {
@@ -19,6 +20,8 @@ import {
   getPlatformCurriculum,
   validateAcademicOptions,
 } from './individual-curriculum.js';
+import { finishGoogleLogin, startGoogleLogin } from './individual-google.js';
+import { consumeIndividualOtp, issueIndividualOtp } from './individual-otp.js';
 import {
   generatePractice,
   practiceSchema,
@@ -33,29 +36,38 @@ import { profileRouter } from '#modules/profile/profile.routes.js';
 import { questionRouter } from '#modules/questions/question.routes.js';
 import { getQuestion, listQuestions } from '#modules/questions/question.service.js';
 import { listQuestionsQuerySchema } from '#modules/questions/question.validation.js';
+import {
+  individualPerformanceQuery,
+  getIndividualPerformance,
+} from '#modules/reports/individual-performance.service.js';
 import { recycleBinRouter } from '#modules/recycle-bin/recycle-bin.routes.js';
 import { settingRouter } from '#modules/settings/setting.routes.js';
 import { subjectRouter } from '#modules/subjects/subject.routes.js';
 import { topicRouter } from '#modules/topics/topic.routes.js';
-import { User } from '#modules/users/user.model.js';
+import { User, USER_STATUS } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
-import { paginationMeta, sendCreated, sendSuccess } from '#utils/api-response.js';
+import { paginationMeta, sendAccepted, sendCreated, sendSuccess } from '#utils/api-response.js';
 import { toMongoPagination, paginationQuerySchema } from '#utils/pagination.js';
+import { DATE_FIELDS, dateMatch, withDateRange } from '#utils/date-range.js';
 import { escapeRegex } from '#utils/search.js';
-import { hashPassword } from '#utils/password.js';
-import { emailSchema, idParamSchema, objectIdSchema, passwordSchema } from '#utils/validators.js';
+import { emailSchema, idParamSchema, objectIdSchema } from '#utils/validators.js';
 
 export const individualRouter = Router();
 export const individualAdminRouter = Router();
 export const globalBankRouter = Router();
 
 export const individualProfileSchema = z.strictObject(academicProfileFields);
-export const registrationSchema = z.object({
+export const individualOtpRequestSchema = z.strictObject({ email: emailSchema });
+export const individualOtpLoginSchema = z.strictObject({
+  challengeId: z.string().regex(/^[a-f0-9]{64}$/),
+  code: z.string().regex(/^\d{6}$/),
+});
+export const registrationSchema = z.strictObject({
   fullName: z.string().trim().min(2).max(120),
   email: emailSchema,
-  password: passwordSchema,
   academicProfile: individualProfileSchema.default({}),
 });
+const individualAccount = { role: ROLES.INDIVIDUAL, status: USER_STATUS.ACTIVE };
 
 individualRouter.use((req, _res, next) => {
   req.organisation = { slug: INDIVIDUAL_SLUG };
@@ -69,28 +81,62 @@ individualRouter.get('/curriculum', contentLimiter, async (_req, res) => {
   const { classes, boards } = await getPlatformCurriculum();
   return sendSuccess(res, { classes, boards });
 });
-individualRouter.post(
-  '/auth/register',
-  authLimiter,
-  validate({ body: registrationSchema }),
+const individualAuthRouter = Router();
+individualAuthRouter.use(authLimiter, (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+individualAuthRouter.post('/register', validate({ body: registrationSchema }), async (req, res) => {
+  await validateAcademicOptions(req.body.academicProfile);
+  return sendAccepted(
+    res,
+    await issueIndividualOtp({
+      email: req.body.email,
+      identity: { registration: req.body },
+    }),
+  );
+});
+individualAuthRouter.post(
+  '/otp/request',
+  validate({ body: individualOtpRequestSchema }),
   async (req, res) => {
-    const { password, academicProfile, ...fields } = req.body;
-    await validateAcademicOptions(academicProfile);
-    try {
-      await User.create({
-        ...fields,
-        academicProfile,
-        role: ROLES.INDIVIDUAL,
-        passwordHash: await hashPassword(password),
-      });
-    } catch (error) {
-      if (error.code === 11000) throw ApiError.conflict('This email is already registered');
-      throw error;
-    }
-    return auth.login(req, res);
+    const { email } = req.body;
+    const user = await User.findOne({ ...individualAccount, email }).select('_id');
+    return sendAccepted(
+      res,
+      await issueIndividualOtp({ email, identity: user ? { userId: user.id, email } : null }),
+    );
   },
 );
-individualRouter.use('/auth', authSessionRouter);
+individualAuthRouter.post(
+  '/login',
+  validate({ body: individualOtpLoginSchema }),
+  async (req, res) => {
+    const { userId, email, registration } = await consumeIndividualOtp(req.body);
+    let user;
+    if (registration) {
+      await validateAcademicOptions(registration.academicProfile);
+      try {
+        user = await User.create({ ...registration, ...individualAccount });
+      } catch (error) {
+        if (error.code === 11000)
+          throw ApiError.conflict('This email is already registered. Sign in instead.');
+        throw error;
+      }
+    } else {
+      user = await User.findOne({ ...individualAccount, _id: userId, email });
+      if (!user)
+        throw ApiError.unauthorized('This code is incorrect or has expired.', {
+          code: 'OTP_INVALID',
+        });
+    }
+    return auth.sendSession(req, res, await startSession(user, auth.requestMeta(req)));
+  },
+);
+individualAuthRouter.get('/google/start', startGoogleLogin);
+individualAuthRouter.get('/google/callback', finishGoogleLogin);
+individualAuthRouter.use(sessionRoutes);
+individualRouter.use('/auth', individualAuthRouter);
 individualRouter.use(authenticate, (req, _res, next) => {
   if (req.user.role !== ROLES.INDIVIDUAL) throw ApiError.forbidden();
   next();
@@ -126,6 +172,13 @@ individualRouter.get(
   contentLimiter,
   validate({ params: idParamSchema }),
   async (req, res) => sendSuccess(res, await previewPractice(req.params.id, req.user.id)),
+);
+individualRouter.get(
+  '/analytics',
+  contentLimiter,
+  requirePermissions(PERMISSIONS.RESULT_READ_OWN),
+  validate({ query: individualPerformanceQuery }),
+  async (req, res) => sendSuccess(res, await getIndividualPerformance(req.user.id, req.query)),
 );
 individualRouter.use('/profile', contentLimiter, profileRouter);
 individualRouter.use('/notifications', contentLimiter, notificationRouter);
@@ -250,13 +303,17 @@ individualAdminRouter.patch(
 individualAdminRouter.get(
   '/accounts',
   validate({
-    query: paginationQuerySchema.extend({ search: z.string().trim().max(120).optional() }),
+    query: withDateRange(
+      paginationQuerySchema.extend({ search: z.string().trim().max(120).optional() }),
+      DATE_FIELDS.accounts,
+    ),
   }),
   async (req, res) => {
     const { page, limit, search } = req.query;
     const { skip } = toMongoPagination({ page, limit });
     const filter = {
       role: ROLES.INDIVIDUAL,
+      ...dateMatch(req.query, DATE_FIELDS.accounts),
       ...(search && { fullName: { $regex: escapeRegex(search), $options: 'i' } }),
     };
     const [items, total] = await Promise.all([

@@ -47,6 +47,8 @@ const examQuestionSchema = new Schema(
 const examSchema = new Schema(
   {
     title: { type: String, required: true, trim: true, maxlength: 200 },
+    excludedStudentIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    thumbnailUrl: { type: String, default: null },
     description: { type: String, trim: true, maxlength: 20000 },
     subjectIds: [{ type: Schema.Types.ObjectId, ref: 'Subject' }],
     subjectQuestionTargets: subjectQuestionTargetsField,

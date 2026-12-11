@@ -101,7 +101,7 @@ export async function personRecords(id, { kind, page, limit }) {
   } else {
     model = MockExam;
     filter = { ...managedMockFilter, createdBy: person._id };
-    query = model.find(filter).select('title status createdAt').sort('-createdAt _id');
+    query = model.find(filter).select('title thumbnailUrl status createdAt').sort('-createdAt _id');
   }
   const [rows, total] = await Promise.all([
     query.skip(skip).limit(limit).lean(),
@@ -117,6 +117,7 @@ export async function personRecords(id, { kind, page, limit }) {
             ? r.stemText || toPlainText(r.stem ?? '') || 'Image question'
             : r.title,
         status: r.status,
+        thumbnailUrl: r.thumbnailUrl,
         date: r.createdAt,
       })),
     };
@@ -124,7 +125,7 @@ export async function personRecords(id, { kind, page, limit }) {
   const [papers, grades] = await Promise.all([
     MockExam.find({ _id: { $in: ids } })
       .setOptions({ includeDeleted: true })
-      .select('title')
+      .select('title thumbnailUrl')
       .lean(),
     Result.aggregate([
       { $match: { studentId: person._id, mockExamId: { $in: ids } } },
@@ -138,16 +139,18 @@ export async function personRecords(id, { kind, page, limit }) {
       },
     ]),
   ]);
-  const titles = new Map(papers.map((p) => [String(p._id), p.title]));
+  const byId = new Map(papers.map((paper) => [String(paper._id), paper]));
   const scores = new Map(grades.map((g) => [String(g._id), g]));
   return {
     total,
     items: rows.map((r) => {
       const key = String(r.mockExamId);
       const grade = scores.get(key);
+      const paper = byId.get(key);
       return {
         id: key,
-        title: titles.get(key) ?? 'Unavailable mock',
+        title: paper?.title ?? 'Unavailable mock',
+        thumbnailUrl: paper?.thumbnailUrl,
         date: r.enrolledAt,
         score: grade?.score ?? null,
         maxScore: grade?.maxScore ?? null,

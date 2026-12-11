@@ -1,3 +1,4 @@
+import { DATE_FIELDS, withDateRange } from '#utils/date-range.js';
 import { z } from 'zod';
 
 import { QUESTION_TYPES, QUESTION_TYPE_VALUES } from '#config/constants.js';
@@ -118,26 +119,29 @@ const booleanQuery = z
   .transform((value) => value === 'true')
   .optional();
 
-export const listQuestionsQuerySchema = paginationQuerySchema.extend({
-  sort: sortSchema(['createdAt', 'updatedAt', 'difficulty', 'type']),
-  subjectId: objectIdSchema.optional(),
-  boardId: objectIdSchema.optional(),
-  boardIds: z
-    .string()
-    .max(749)
-    .transform((value) => value.split(','))
-    .pipe(z.array(objectIdSchema).min(1).max(30))
-    .optional(),
-  classId: objectIdSchema.optional(),
-  topicId: objectIdSchema.optional(),
-  type: z.enum(QUESTION_TYPE_VALUES).optional(),
-  difficulty: difficultySchema.optional(),
-  tag: z.string().trim().max(40).optional(),
-  isActive: booleanQuery,
-  onlyMine: booleanQuery,
-  hasImages: booleanQuery,
-  search: z.string().trim().max(200).optional(),
-});
+export const listQuestionsQuerySchema = withDateRange(
+  paginationQuerySchema.extend({
+    sort: sortSchema(['createdAt', 'updatedAt', 'difficulty', 'type']),
+    subjectId: objectIdSchema.optional(),
+    boardId: objectIdSchema.optional(),
+    boardIds: z
+      .string()
+      .max(749)
+      .transform((value) => value.split(','))
+      .pipe(z.array(objectIdSchema).min(1).max(30))
+      .optional(),
+    classId: objectIdSchema.optional(),
+    topicId: objectIdSchema.optional(),
+    type: z.enum(QUESTION_TYPE_VALUES).optional(),
+    difficulty: difficultySchema.optional(),
+    tag: z.string().trim().max(40).optional(),
+    isActive: booleanQuery,
+    onlyMine: booleanQuery,
+    hasImages: booleanQuery,
+    search: z.string().trim().max(200).optional(),
+  }),
+  DATE_FIELDS.questions,
+);
 
 export const questionStatsQuerySchema = z.object({
   subjectId: objectIdSchema.optional(),

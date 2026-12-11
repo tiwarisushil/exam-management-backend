@@ -6,6 +6,7 @@ import { requirePermissions } from '#middlewares/authorize.js';
 import { validate } from '#middlewares/validate.js';
 import * as controller from '#modules/users/user.controller.js';
 import {
+  attemptHistoryQuerySchema,
   createUserSchema,
   idParamSchema,
   listUsersQuerySchema,
@@ -38,6 +39,6 @@ userRouter.post(
 // Attempt history across scheduled exams and mocks (students only).
 userRouter.get(
   '/:id/attempt-history',
-  validate({ params: idParamSchema }),
+  validate({ params: idParamSchema, query: attemptHistoryQuerySchema }),
   controller.attemptHistory,
 );

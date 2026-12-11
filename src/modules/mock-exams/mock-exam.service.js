@@ -1,3 +1,4 @@
+import { DATE_FIELDS, dateMatch } from '#utils/date-range.js';
 import { assertSubjectQuestionTargets } from '#modules/exams/subject-question-targets.js';
 import { Types } from 'mongoose';
 
@@ -37,7 +38,7 @@ const log = createLogger('mock-exams');
 export async function listMockExams(query, user) {
   const { page, limit, sort, status, subjectId, classId, boardId, listedOnLanding, search } = query;
 
-  const filter = authorMockFilter(user);
+  const filter = { ...authorMockFilter(user), ...dateMatch(query, DATE_FIELDS.mocks) };
   if (status) filter.status = status;
   if (subjectId) filter.$and = [{ subjectIds: subjectId }];
   if (classId) filter.classIds = classId;
@@ -80,7 +81,7 @@ export async function listLandingMockExams() {
   })
     .sort({ landingOrder: 1, publishedAt: -1, _id: 1 })
     .select(
-      'title description subjectIds classIds durationMinutes totalMarks landingOrder publishedAt',
+      'title thumbnailUrl description subjectIds classIds durationMinutes totalMarks landingOrder publishedAt',
     )
     .populate('subjectIds', 'code name')
     .populate('classIds', 'code name')
@@ -91,6 +92,7 @@ export async function listLandingMockExams() {
     return {
       id: json.id,
       title: json.title,
+      thumbnailUrl: json.thumbnailUrl,
       description: json.description ?? '',
       subjectIds: json.subjectIds,
       classIds: json.classIds,

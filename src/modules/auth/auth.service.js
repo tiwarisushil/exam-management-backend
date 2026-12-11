@@ -118,6 +118,10 @@ export async function login({ email, password }, context = {}) {
 
   await resetFailures(email);
 
+  return startSession(user, context);
+}
+
+export async function startSession(user, context) {
   const tokens = await issueTokens(user, context);
   await User.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } });
 

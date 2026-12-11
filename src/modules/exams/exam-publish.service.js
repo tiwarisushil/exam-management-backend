@@ -3,6 +3,11 @@ import { recordUsage } from '#modules/organisations/billing.js';
 import { EXAM_STATUS, REDIS_KEYS } from '#config/constants.js';
 import { getRedis } from '#loaders/redis.js';
 import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
+import { reserveCustomBatches } from '#modules/batches/batch-catalog.js';
+import { replaceAssignmentRows } from '#modules/exams/exam-assignment.service.js';
+import { prepareGroupAudience } from '#modules/exams/paper-audience.js';
+import { Exam } from '#modules/exams/exam.model.js';
+import { updatePaperThumbnail } from '#modules/exams/paper-thumbnail.service.js';
 import { getExam, getPublishReadiness } from '#modules/exams/exam-detail.service.js';
 import {
   assertPaperMatchesBoard,
@@ -12,6 +17,7 @@ import {
 } from '#modules/exams/exam-rules.js';
 import { assertPaperUnchanged } from '#modules/exams/paper-questions.service.js';
 import { resolveMarks } from '#modules/exams/marking.js';
+import { savePaperThumbnail } from '#modules/media/s3-storage.js';
 import {
   loadQuestionSubjectSnapshots,
   questionSubjectSnapshot,
@@ -33,15 +39,19 @@ const SNAPSHOT_RETENTION_SECONDS = 7 * 24 * 60 * 60;
  * Each question's marks are resolved from the paper's marking scheme here, so
  * the student paper and the grader never need to know which scheme was used.
  */
-export async function publishExam(id, user) {
+export async function publishExam(id, user, thumbnail, audience) {
   const exam = await loadExam(id);
 
   if (exam.status !== EXAM_STATUS.DRAFT) {
     throw ApiError.conflict('Only draft exams can be published', { code: 'EXAM_NOT_DRAFT' });
   }
 
+  if (audience?.mode === 'all') throw ApiError.badRequest('Choose an exam audience');
+  const groupAudience = audience?.mode === 'groups';
+  if (groupAudience) await prepareGroupAudience(audience, { scheduled: true });
+
   const questions = await paperQuestions(exam, { answers: true });
-  const readiness = await getPublishReadiness(exam, questions);
+  const readiness = await getPublishReadiness(exam, questions, { groupAudience });
   if (!readiness.ready) {
     throw ApiError.badRequest('The exam is not ready to publish', {
       code: 'EXAM_NOT_READY',
@@ -121,7 +131,9 @@ export async function publishExam(id, user) {
     publishedBy: user.id,
   });
 
+  let thumbnailUrl;
   try {
+    if (Buffer.isBuffer(thumbnail)) thumbnailUrl = await savePaperThumbnail(thumbnail, exam.id);
     await warmSnapshotCache(exam, version, { sections, paper, answerKey, totalMarks });
   } catch (error) {
     // Do not leave a snapshot behind for an exam that never became published.
@@ -133,11 +145,19 @@ export async function publishExam(id, user) {
     const current = await loadExam(id);
     if (current.status !== EXAM_STATUS.DRAFT) throw ApiError.conflict('Exam already published');
     assertPaperUnchanged(exam, current);
+    if (groupAudience) {
+      const groups = await prepareGroupAudience(audience, { scheduled: true });
+      await reserveCustomBatches(groups.codes);
+      await replaceAssignmentRows(id, [], groups.codes, user);
+      current.excludedStudentIds = groups.excludedStudentIds;
+      current.applicationsOpen = false;
+    }
     if (!current.firstPublishedAt) {
       await recordUsage(0, 1);
       current.firstPublishedAt = new Date();
     }
     current.status = EXAM_STATUS.PUBLISHED;
+    if (thumbnailUrl) current.thumbnailUrl = thumbnailUrl;
     current.snapshotVersion = version;
     current.totalMarks = totalMarks;
     current.publishedAt = new Date();
@@ -150,6 +170,10 @@ export async function publishExam(id, user) {
     'Exam published',
   );
   return getExam(id);
+}
+
+export async function replaceThumbnail(id, user, image) {
+  return updatePaperThumbnail(Exam, await loadExam(id), user, image);
 }
 
 /** Back to draft for edits. Only before the window opens, so no attempt can exist yet. */

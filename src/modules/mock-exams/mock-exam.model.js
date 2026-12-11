@@ -43,6 +43,8 @@ const paperQuestionSchema = new Schema(
 const mockExamSchema = new Schema(
   {
     title: { type: String, required: true, trim: true, maxlength: 200 },
+    excludedStudentIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    thumbnailUrl: { type: String, default: null },
     ownerId: { type: Schema.Types.ObjectId, ref: 'User', immutable: true },
     generationRequestId: { type: String, immutable: true, select: false },
     generationSignature: { type: String, immutable: true, select: false },

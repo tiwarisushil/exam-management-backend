@@ -53,6 +53,7 @@ if (config.docs.enabled) apiRouter.use(config.docs.path, docsRouter);
 
 if (mediaFilesRouter) apiRouter.use('/media/files', mediaFilesRouter);
 apiRouter.use(config.media.logos.route, mediaFiles('logos'));
+apiRouter.use(config.media.thumbnails.route, mediaFiles('thumbnails'));
 apiRouter.use('/saas', publicSaasRouter);
 platformRouter.use('/learning', individualAdminRouter);
 apiRouter.use('/platform', platformRouter);

@@ -1,6 +1,7 @@
 import * as attemptService from '#modules/attempts/attempt.service.js';
 import * as applicationService from '#modules/exams/exam-application.service.js';
 import * as mockEnrolmentService from '#modules/mock-exams/mock-exam-enrolment.service.js';
+import { getStudentPerformance } from '#modules/reports/individual-performance.service.js';
 import * as reportService from '#modules/reports/report.service.js';
 import { sendAccepted, sendCreated, sendSuccess } from '#utils/api-response.js';
 import { asyncHandler } from '#utils/async-handler.js';
@@ -31,6 +32,10 @@ export const startMock = asyncHandler(async (req, res) =>
 
 export const myResults = asyncHandler(async (req, res) =>
   sendSuccess(res, await reportService.listStudentResults(req.user)),
+);
+
+export const myAnalytics = asyncHandler(async (req, res) =>
+  sendSuccess(res, await getStudentPerformance(req.user.id, req.query)),
 );
 
 export const paper = asyncHandler(async (req, res) =>

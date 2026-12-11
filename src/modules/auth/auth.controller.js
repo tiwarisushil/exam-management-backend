@@ -24,15 +24,18 @@ export const register = asyncHandler(async (req, res) => {
   return sendCreated(res, { user });
 });
 
-export const login = asyncHandler(async (req, res) => {
-  const { user, accessToken, expiresIn, refreshToken } = await authService.login(
-    req.body,
-    requestMeta(req),
-  );
+export const login = asyncHandler(async (req, res) =>
+  sendSession(req, res, await authService.login(req.body, requestMeta(req))),
+);
 
-  res.cookie(refreshCookieName, refreshToken, refreshCookieOptions(req));
+export function sendSession(req, res, { user, accessToken, expiresIn, refreshToken }) {
+  setRefreshCookie(req, res, refreshToken);
   return sendSuccess(res, { user, accessToken, expiresIn });
-});
+}
+
+export function setRefreshCookie(req, res, refreshToken) {
+  res.cookie(refreshCookieName, refreshToken, refreshCookieOptions(req));
+}
 
 export const refresh = asyncHandler(async (req, res) => {
   const token = req.cookies?.[refreshCookieName] ?? req.body?.refreshToken;
@@ -45,7 +48,7 @@ export const refresh = asyncHandler(async (req, res) => {
     requestMeta(req),
   );
 
-  res.cookie(refreshCookieName, refreshToken, refreshCookieOptions(req));
+  setRefreshCookie(req, res, refreshToken);
   return sendSuccess(res, { user, accessToken, expiresIn });
 });
 
@@ -83,6 +86,6 @@ export const resetPassword = asyncHandler(async (req, res) =>
   sendSuccess(res, await authService.resetPassword(req.body)),
 );
 
-function requestMeta(req) {
+export function requestMeta(req) {
   return { ip: req.ip, userAgent: req.get('user-agent') };
 }

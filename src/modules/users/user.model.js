@@ -16,7 +16,14 @@ const userSchema = new Schema(
       trim: true,
     },
     fullName: { type: String, required: true, trim: true, maxlength: 120 },
-    passwordHash: { type: String, required: true, select: false },
+    passwordHash: {
+      type: String,
+      required() {
+        return this.role !== ROLES.INDIVIDUAL;
+      },
+      select: false,
+    },
+    googleSubject: { type: String, select: false },
     role: { type: String, required: true, enum: ROLE_VALUES },
     status: {
       type: String,
@@ -45,7 +52,7 @@ const userSchema = new Schema(
   baseSchemaOptions,
 );
 
-toJsonPlugin(userSchema, { hide: ['passwordHash'] });
+toJsonPlugin(userSchema, { hide: ['passwordHash', 'googleSubject'] });
 userSchema.get('toJSON').schemaFieldsOnly = true;
 userSchema.plugin(softDeletePlugin);
 
@@ -65,6 +72,10 @@ userSchema.methods.toClaims = function toClaims(sessionId) {
 };
 
 userSchema.index({ organisationId: 1, email: 1 }, { unique: true });
+userSchema.index(
+  { organisationId: 1, googleSubject: 1 },
+  { unique: true, partialFilterExpression: { googleSubject: { $type: 'string' } } },
+);
 
 userSchema.index({ organisationId: 1, status: 1 });
 userSchema.index({ organisationId: 1, subjects: 1 });

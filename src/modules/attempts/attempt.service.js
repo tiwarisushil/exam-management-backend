@@ -24,6 +24,7 @@ import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
 import { orderQuestionsBySection, shuffleCopy } from '#modules/attempts/shuffle.js';
 import * as applicationService from '#modules/exams/exam-application.service.js';
 import { studentAssignmentGroups } from '#modules/classes/student-placement.js';
+import { isExcludedFromPaper } from '#modules/exams/paper-audience.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
 import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
 import { Exam } from '#modules/exams/exam.model.js';
@@ -77,9 +78,9 @@ export async function listMine(user) {
 
   const [exams, mocks, attempts] = await Promise.all([
     examIds.length
-      ? Exam.find({ _id: { $in: examIds }, status: EXAM_STATUS.PUBLISHED })
+      ? Exam.find({ _id: { $in: examIds }, status: EXAM_STATUS.PUBLISHED, excludedStudentIds: { $ne: student._id } })
           .select(
-            'title scheduleStart scheduleEnd durationMinutes totalMarks description resultsPublishedAt',
+            'title thumbnailUrl scheduleStart scheduleEnd durationMinutes totalMarks description resultsPublishedAt',
           )
           .sort({ scheduleStart: 1 })
           .lean()
@@ -87,7 +88,7 @@ export async function listMine(user) {
     mockExamIds.length
       ? MockExam.find({ _id: { $in: mockExamIds }, status: EXAM_STATUS.PUBLISHED })
           .select(
-            'title durationMinutes totalMarks description listedOnLanding organisationAudience eligibility planIds price ownerId',
+            'title thumbnailUrl durationMinutes totalMarks description listedOnLanding organisationAudience eligibility planIds price ownerId excludedStudentIds',
           )
           .sort({ publishedAt: -1, _id: 1 })
           .lean()
@@ -153,7 +154,7 @@ export async function listMine(user) {
   const mockItems = mocks.flatMap((mock) => {
     const stats = mockAttemptStats.get(String(mock._id));
     const access = mockAccess(mock, student, classes);
-    if (access === 'hidden' && !stats) return [];
+    if (isExcludedFromPaper(mock, student._id) || (access === 'hidden' && !stats)) return [];
     const item = serializeLobbyItem(mock, stats?.latest ?? null, ATTEMPT_SOURCE.MOCK_EXAM, {
       attemptCount: stats?.count ?? 0,
     });
@@ -200,6 +201,9 @@ export async function startAttempt(examId, user) {
     throw ApiError.conflict('The exam window has closed', { code: 'EXAM_CLOSED' });
   }
 
+  if (isExcludedFromPaper(exam, student._id)) {
+    throw ApiError.forbidden('You are not eligible for this exam', { code: 'NOT_ASSIGNED' });
+  }
   const existing = await ExamAttempt.findOne({ examId, studentId: user.id });
   if (existing) return serializeAttempt(existing, exam, ATTEMPT_SOURCE.EXAM);
   await assertAssigned(examId, student);
@@ -246,6 +250,7 @@ export async function startMockAttempt(mockExamId, user) {
     throw ApiError.notFound('Mock exam not found or not published');
   }
 
+  if (isExcludedFromPaper(mockExam, student._id)) throw ApiError.notFound('Mock exam not found');
   const lockKey = REDIS_KEYS.startLock(`mock:${mockExamId}`, user.id);
   const { acquired, result } = await withRedisLock(lockKey, async () => {
     // Resume only an open attempt; finished attempts stay in history and a new one is created.
@@ -549,8 +554,15 @@ export async function getStatus(attemptId, user) {
   attempt = await finalizeExpiredAttempt(attempt);
   const isMock = attempt.sourceType === ATTEMPT_SOURCE.MOCK_EXAM;
   const paper = isMock
-    ? await MockExam.findById(attempt.mockExamId).select('title')
-    : await Exam.findById(attempt.examId).select('title resultsPublishedAt');
+    ? await MockExam.findById(attempt.mockExamId).select('title excludedStudentIds')
+    : await Exam.findById(attempt.examId).select('title resultsPublishedAt excludedStudentIds');
+  if (
+    attempt.status === ATTEMPT_STATUS.IN_PROGRESS &&
+    String(attempt.studentId) === String(user.id) &&
+    paper && isExcludedFromPaper(paper, user.id)
+  ) {
+    throw paperAccessRevoked();
+  }
   const result = await Result.findOne({ attemptId: attempt._id });
 
   const canReadScore =
@@ -725,7 +737,19 @@ async function loadAttemptForStudent(attemptId, user) {
   if (String(attempt.studentId) !== String(user.id)) {
     throw ApiError.forbidden('This attempt belongs to another student');
   }
+
+  const paperFilter = { excludedStudentIds: attempt.studentId };
+  const banned = attempt.mockExamId
+    ? await MockExam.exists({ ...paperFilter, _id: attempt.mockExamId })
+    : await Exam.exists({ ...paperFilter, _id: attempt.examId });
+  if (banned) throw paperAccessRevoked();
   return attempt;
+}
+
+function paperAccessRevoked() {
+  return ApiError.forbidden('Your access to this paper has been revoked', {
+    code: 'PAPER_ACCESS_REVOKED',
+  });
 }
 
 async function loadAttemptReadable(attemptId, user) {
@@ -872,6 +896,7 @@ function serializeLobbyItem(paper, attempt, sourceType, extras = {}) {
     id: String(paper._id),
     kind: sourceType,
     title: paper.title,
+    thumbnailUrl: paper.thumbnailUrl ?? null,
     description: paper.description ?? '',
     ...(!isMock && { scheduleStart: paper.scheduleStart, scheduleEnd: paper.scheduleEnd }),
     durationMinutes: paper.durationMinutes,

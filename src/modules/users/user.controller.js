@@ -2,6 +2,7 @@ import * as reportService from '#modules/reports/report.service.js';
 import * as userService from '#modules/users/user.service.js';
 import { paginationMeta, sendCreated, sendNoContent, sendSuccess } from '#utils/api-response.js';
 import { asyncHandler } from '#utils/async-handler.js';
+import { DATE_FIELDS, dateMatch } from '#utils/date-range.js';
 
 export const list = asyncHandler(async (req, res) => {
   const { items, total } = await userService.listUsers(req.query);
@@ -37,5 +38,10 @@ export const revokeSessions = asyncHandler(async (req, res) =>
 );
 
 export const attemptHistory = asyncHandler(async (req, res) =>
-  sendSuccess(res, await reportService.listStudentAttemptHistory(req.params.id)),
+  sendSuccess(
+    res,
+    await reportService.listStudentAttemptHistory(req.params.id, {
+      filter: dateMatch(req.query, DATE_FIELDS.attempts),
+    }),
+  ),
 );

@@ -1,3 +1,4 @@
+import { DATE_FIELDS, dateMatch } from '#utils/date-range.js';
 import { assertSubjectQuestionTargets } from '#modules/exams/subject-question-targets.js';
 import { Types } from 'mongoose';
 
@@ -39,7 +40,7 @@ const log = createLogger('exams');
 export async function listExams(query) {
   const { page, limit, sort, status, subjectId, classId, boardId, search } = query;
 
-  const filter = {};
+  const filter = dateMatch(query, DATE_FIELDS.exams);
   if (status) filter.status = status;
   if (subjectId) filter.subjectIds = subjectId;
   if (classId) filter.classIds = classId;

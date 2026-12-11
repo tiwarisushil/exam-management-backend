@@ -98,12 +98,31 @@ describe('openapi document', () => {
           assert.ok(operation.responses[302]?.headers.Location);
           continue;
         }
+        if (path.startsWith('/individual/auth/google/')) {
+          assert.deepEqual(operation.security, []);
+          assert.ok(operation.responses[303]?.headers.Location);
+          continue;
+        }
         assert.ok(
           codes.some((code) => code.startsWith('2')),
           `${label} needs a 2xx response`,
         );
       }
     }
+  });
+
+  it('documents the current Individual authentication routes and code verification body', () => {
+    const individualAuth = (operation) => operation.includes(' /individual/auth/');
+    assert.deepEqual(
+      documentedOperations().filter(individualAuth),
+      registeredOperations().filter(individualAuth),
+    );
+    const login = document.paths['/individual/auth/login'].post;
+    assert.deepEqual(login.requestBody.content['application/json'].schema.required, [
+      'challengeId',
+      'code',
+    ]);
+    assert.ok(login.responses[200].headers['Set-Cookie']);
   });
 
   it('resolves every internal $ref', () => {

@@ -2,6 +2,8 @@ import {
   accountPlanInput,
   individualPlanInput,
   individualProfileSchema,
+  individualOtpLoginSchema,
+  individualOtpRequestSchema,
   registrationSchema,
 } from '#modules/individuals/individual.routes.js';
 import { practiceSchema } from '#modules/individuals/individual-practice.service.js';
@@ -11,9 +13,8 @@ import {
 } from '#modules/mock-exams/mock-exam-metadata.js';
 import { jsonBody } from '#docs/zod-openapi.js';
 import {
-  branding,
+  organisationBrandingUpdate,
   creation,
-  signup,
   planInput,
   organisationUpdate,
 } from '#modules/organisations/validation.js';
@@ -30,8 +31,7 @@ import {
 } from '#modules/mock-exams/mock-exam.validation.js';
 
 const entries = [
-  ['get', '/saas/plans', 'List plans available for self-registration', null, true],
-  ['post', '/saas/register', 'Register an organisation', signup, true],
+  ['get', '/saas/plans', 'List the public organisation plan catalogue', null, true],
   ['get', '/platform/plans', 'List subscription plans'],
   ['post', '/platform/plans', 'Create a subscription plan', planInput],
   ['patch', '/platform/plans/{id}', 'Edit a subscription plan', planInput],
@@ -55,7 +55,7 @@ const entries = [
   ],
   ['get', '/platform/organisations/{slug}/billing', 'Read monthly organisation usage'],
   ['get', '/branding', 'Read public login branding', null, true],
-  ['patch', '/branding', 'Edit organisation branding', branding.partial()],
+  ['patch', '/branding', 'Edit organisation branding and sign-in page settings', organisationBrandingUpdate],
   ['post', '/branding/logo', 'Upload a logo as an organisation administrator'],
   ['get', '/billing', 'Read organisation billing'],
   ['post', '/auth/forgot-password', 'Request a password reset', forgotPasswordSchema, true],
@@ -91,25 +91,26 @@ const entries = [
   [
     'post',
     '/individual/auth/register',
-    'Create an Individual account and sign in',
+    'Request a verification code for Individual registration',
     registrationSchema,
     true,
   ],
-  ['post', '/individual/auth/login', 'Sign in as an Individual', loginSchema, true],
   [
     'post',
-    '/individual/auth/forgot-password',
-    'Request an Individual password reset',
-    forgotPasswordSchema,
+    '/individual/auth/otp/request',
+    'Request an Individual sign-in code',
+    individualOtpRequestSchema,
     true,
   ],
   [
     'post',
-    '/individual/auth/reset-password',
-    'Reset an Individual password',
-    resetPasswordSchema,
+    '/individual/auth/login',
+    'Verify a sign-in or registration code',
+    individualOtpLoginSchema,
     true,
   ],
+  ['get', '/individual/auth/google/start', 'Start Google sign-in', null, true],
+  ['get', '/individual/auth/google/callback', 'Complete Google sign-in', null, true],
   ['get', '/individual/branding', 'Read Individual workspace branding', null, true],
   ['get', '/individual/curriculum', 'List active Individual academic options', null, true],
   [
@@ -175,8 +176,65 @@ export function scopedPaths(existing) {
       responses: { '2XX': { description: 'Successful response' } },
     };
   }
+  for (const path of ['/individual/auth/otp/request', '/individual/auth/register']) {
+    merged[path].post.responses = {
+      202: {
+        description: 'Verification challenge accepted',
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['success', 'data'],
+              properties: {
+                success: { type: 'boolean', enum: [true] },
+                data: {
+                  type: 'object',
+                  required: ['challengeId', 'expiresInSeconds', 'resendAfterSeconds'],
+                  properties: {
+                    challengeId: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+                    expiresInSeconds: { type: 'integer', example: 600 },
+                    resendAfterSeconds: { type: 'integer', example: 60 },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      429: { description: 'Rate limit exceeded' },
+      503: { description: 'Email verification is unavailable' },
+    };
+  }
+  merged['/individual/auth/login'].post.responses = {
+    200: structuredClone(existing['/auth/login'].post.responses[200]),
+    401: { $ref: '#/components/responses/Unauthorized' },
+    409: { $ref: '#/components/responses/Conflict' },
+    422: { $ref: '#/components/responses/ValidationError' },
+    429: { $ref: '#/components/responses/RateLimited' },
+  };
+  merged['/individual/auth/google/start'].get.parameters = [
+    { in: 'query', name: 'from', schema: { type: 'string' }, example: '/exam/catalog' },
+  ];
+  const redirectHeaders = { Location: { schema: { type: 'string', format: 'uri' } } };
+  merged['/individual/auth/google/start'].get.responses = {
+    302: { description: 'Redirect to Google', headers: redirectHeaders },
+    303: {
+      description: 'Redirect back to Individual sign-in when Google is unavailable',
+      headers: redirectHeaders,
+    },
+  };
+  merged['/individual/auth/google/callback'].get.parameters = ['state', 'code', 'error'].map(
+    (name) => ({ in: 'query', name, schema: { type: 'string' } }),
+  );
+  merged['/individual/auth/google/callback'].get.responses = {
+    303: {
+      description: 'Redirect to the Individual workspace or back to sign-in',
+      headers: redirectHeaders,
+    },
+  };
   for (const [path, operations] of Object.entries(merged)) {
-    if (/^\/(auth|profile|attempts|notifications)(\/|$)/.test(path) && path !== '/auth/register') {
+    const individualAuth = /^\/auth\/(refresh|me|sessions|logout|logout-all)$/.test(path);
+    if (individualAuth || /^\/(profile|attempts|notifications)(\/|$)/.test(path)) {
       const individualPath = '/individual' + path;
       merged[individualPath] ??= structuredClone(operations);
     }

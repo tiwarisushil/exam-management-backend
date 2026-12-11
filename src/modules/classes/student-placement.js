@@ -21,9 +21,9 @@ export async function studentAssignmentGroups(student) {
   return [...new Set([student.batch, ...codes].filter(Boolean))];
 }
 
-export async function studentGroupConditions(batches) {
+export async function studentGroupConditions(batches, knownClasses) {
   if (!batches.length) return [];
-  const classes = await legacyClassesByBatch(batches);
+  const classes = knownClasses ?? (await legacyClassesByBatch(batches));
   const conditions = [{ batch: { $in: batches } }];
   if (classes.size)
     conditions.push({ classes: { $in: [...classes.values()].map((item) => item._id) } });

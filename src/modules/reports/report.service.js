@@ -503,8 +503,32 @@ export async function listStudentResults(user) {
     throw ApiError.notFound('Student not found');
   }
 
-  const history = await listAttemptHistoryItems(user.id);
-  const items = history.map((row) => {
+  const items = await listPublishedAttemptRows(user.id);
+  const scored = items.filter((row) => row.percent != null);
+  const cumulativeSubjectPerformance = await loadCumulativeSubjectPerformance(user.id, {
+    publishedOnly: true,
+  });
+  const avgPercent =
+    scored.length > 0
+      ? Number((scored.reduce((sum, row) => sum + row.percent, 0) / scored.length).toFixed(1))
+      : 0;
+
+  return {
+    items,
+    summary: {
+      total: items.length,
+      averagePercent: avgPercent,
+      bestPercent: scored.length ? Math.max(...scored.map((row) => row.percent)) : 0,
+      exams: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.EXAM).length,
+      mocks: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.MOCK_EXAM).length,
+      subjectPerformance: cumulativeSubjectPerformance,
+    },
+  };
+}
+
+export async function listPublishedAttemptRows(studentId, options) {
+  const history = await listAttemptHistoryItems(studentId, options);
+  return history.map((row) => {
     const showScore = row.isPublished && row.score != null;
     return {
       id: row.attemptId,
@@ -532,26 +556,6 @@ export async function listStudentResults(user) {
     };
   });
 
-  const scored = items.filter((row) => row.percent != null);
-  const cumulativeSubjectPerformance = await loadCumulativeSubjectPerformance(user.id, {
-    publishedOnly: true,
-  });
-  const avgPercent =
-    scored.length > 0
-      ? Number((scored.reduce((sum, row) => sum + row.percent, 0) / scored.length).toFixed(1))
-      : 0;
-
-  return {
-    items,
-    summary: {
-      total: items.length,
-      averagePercent: avgPercent,
-      bestPercent: scored.length ? Math.max(...scored.map((row) => row.percent)) : 0,
-      exams: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.EXAM).length,
-      mocks: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.MOCK_EXAM).length,
-      subjectPerformance: cumulativeSubjectPerformance,
-    },
-  };
 }
 
 /**
@@ -705,8 +709,11 @@ async function listAttemptHistoryItems(studentId, { filter, page = 1, limit = 20
   });
 }
 
-async function loadCumulativeSubjectPerformance(studentId, { publishedOnly = false } = {}) {
-  const attempts = await ExamAttempt.find({ studentId, status: ATTEMPT_STATUS.GRADED })
+export async function loadCumulativeSubjectPerformance(
+  studentId,
+  { publishedOnly = false, filter } = {},
+) {
+  const attempts = await ExamAttempt.find({ ...filter, studentId, status: ATTEMPT_STATUS.GRADED })
     .select('_id examId mockExamId snapshotVersion sourceType')
     .lean();
   if (!attempts.length) return [];

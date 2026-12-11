@@ -6,6 +6,7 @@ import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { User, USER_STATUS } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
+import { dateBounds } from '#utils/date-range.js';
 import { transaction } from '#utils/transaction.js';
 
 import {
@@ -19,9 +20,9 @@ const includeDeleted = { includeDeleted: true };
 const studentBatch = (name) => ({ role: ROLES.STUDENT, batch: name });
 const mockBatch = (name) => ({ 'organisationAudience.batches': name });
 
-export async function listBatches() {
+export async function listBatches(query = {}) {
   const [saved, members, exams, mocks, classes] = await Promise.all([
-    Batch.find().select('name classIds').lean(),
+    Batch.find().select('name classIds createdAt').lean(),
     User.aggregate([
       { $match: { role: ROLES.STUDENT, batch: { $type: 'string', $ne: '' } } },
       {
@@ -38,18 +39,28 @@ export async function listBatches() {
   ]);
   const classCodes = new Set(classes);
   const byBatch = new Map(members.map((row) => [row._id, row]));
-  const audiences = new Map(saved.map(({ name, classIds }) => [name, classIds ?? []]));
-  const names = new Set([...audiences.keys(), ...byBatch.keys(), ...exams, ...mocks]);
+  const savedByName = new Map(saved.map((batch) => [batch.name, batch]));
+  const names = new Set([...savedByName.keys(), ...byBatch.keys(), ...exams, ...mocks]);
+  const { $gte: from, $lt: until } = dateBounds(query);
 
   return [...names]
     .filter((name) => typeof name === 'string' && name && !classCodes.has(name))
+    .filter((name) => {
+      if (!from && !until) return true;
+      const created = savedByName.get(name)?.createdAt;
+      return created && (!from || created >= from) && (!until || created < until);
+    })
     .sort((left, right) => left.localeCompare(right))
-    .map((name) => ({
-      name,
-      ...(audiences.get(name)?.length && { classIds: audiences.get(name) }),
-      studentCount: byBatch.get(name)?.studentCount ?? 0,
-      activeStudentCount: byBatch.get(name)?.activeStudentCount ?? 0,
-    }));
+    .map((name) => {
+      const batch = savedByName.get(name);
+      return {
+        name,
+        ...(batch?.classIds?.length && { classIds: batch.classIds }),
+        ...(batch?.createdAt && { createdAt: batch.createdAt }),
+        studentCount: byBatch.get(name)?.studentCount ?? 0,
+        activeStudentCount: byBatch.get(name)?.activeStudentCount ?? 0,
+      };
+    });
 }
 
 async function batchExists(name) {

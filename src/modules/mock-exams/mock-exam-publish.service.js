@@ -3,7 +3,12 @@ import { getRedis } from '#loaders/redis.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
 import { assertPaperMatchesBoard, selectedBoardIds } from '#modules/exams/exam-rules.js';
 import { assertPaperUnchanged } from '#modules/exams/paper-questions.service.js';
+import { updatePaperThumbnail } from '#modules/exams/paper-thumbnail.service.js';
+import { prepareGroupAudience } from '#modules/exams/paper-audience.js';
+import { reserveCustomBatches } from '#modules/batches/batch-catalog.js';
+import { inPlatformScope } from '#modules/organisations/platform-scope.js';
 import { resolveMarks } from '#modules/exams/marking.js';
+import { savePaperThumbnail } from '#modules/media/s3-storage.js';
 import { getMockExam, getPublishReadiness } from '#modules/mock-exams/mock-exam-detail.service.js';
 import {
   paperQuestions,
@@ -11,6 +16,7 @@ import {
   toMockSettings,
 } from '#modules/mock-exams/mock-exam-rules.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
+import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import {
   loadQuestionSubjectSnapshots,
   questionSubjectSnapshot,
@@ -24,7 +30,7 @@ const log = createLogger('mock-exams');
 /** Practice papers stay warm for a long time — students may start any day. */
 const SNAPSHOT_RETENTION_SECONDS = 90 * 24 * 60 * 60;
 
-export async function publishMockExam(id, user) {
+export async function publishMockExam(id, user, thumbnail, audience) {
   const mockExam = await loadMockExam(id);
 
   if (mockExam.status !== EXAM_STATUS.DRAFT) {
@@ -32,6 +38,11 @@ export async function publishMockExam(id, user) {
       code: 'MOCK_EXAM_NOT_DRAFT',
     });
   }
+
+  if (audience && audience.mode !== 'current' && inPlatformScope()) {
+    throw ApiError.badRequest('Organisation audiences are available for organisation mocks');
+  }
+  if (audience?.mode === 'groups') await prepareGroupAudience(audience);
 
   const questions = await paperQuestions(mockExam, { answers: true });
   const readiness = await getPublishReadiness(mockExam, questions);
@@ -68,7 +79,9 @@ export async function publishMockExam(id, user) {
     publishedBy: user.id,
   });
 
+  let thumbnailUrl;
   try {
+    if (Buffer.isBuffer(thumbnail)) thumbnailUrl = await savePaperThumbnail(thumbnail, mockExam.id);
     await warmSnapshotCache(mockExam, version, { sections, paper, answerKey, totalMarks });
   } catch (error) {
     await MockExamSnapshot.deleteOne({ mockExamId: mockExam._id, version });
@@ -80,7 +93,17 @@ export async function publishMockExam(id, user) {
     if (current.status !== EXAM_STATUS.DRAFT)
       throw ApiError.conflict('Mock exam already published');
     assertPaperUnchanged(mockExam, current);
+    if (audience?.mode === 'groups') {
+      const { batches, classIds, excludedStudentIds } = await prepareGroupAudience(audience);
+      await reserveCustomBatches(batches);
+      current.organisationAudience = { batches, classIds };
+      current.excludedStudentIds = excludedStudentIds;
+    } else if (audience?.mode === 'all') {
+      current.organisationAudience = { batches: [], classIds: [] };
+      current.excludedStudentIds = [];
+    }
     current.status = EXAM_STATUS.PUBLISHED;
+    if (thumbnailUrl) current.thumbnailUrl = thumbnailUrl;
     current.snapshotVersion = version;
     current.totalMarks = totalMarks;
     current.publishedAt = new Date();
@@ -93,6 +116,10 @@ export async function publishMockExam(id, user) {
     'Mock exam published',
   );
   return getMockExam(id);
+}
+
+export async function replaceThumbnail(id, user, image) {
+  return updatePaperThumbnail(MockExam, await loadMockExam(id, user), user, image);
 }
 
 export async function unpublishMockExam(id, user) {

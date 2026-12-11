@@ -11,14 +11,14 @@ import { User } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
 import { paginationMeta, sendSuccess, sendCreated } from '#utils/api-response.js';
 import { paginationQuerySchema, toMongoPagination } from '#utils/pagination.js';
+import { DATE_FIELDS, dateMatch, withDateRange } from '#utils/date-range.js';
 import { anyFieldContains } from '#utils/search.js';
 import { signAccessToken, verifyAccessToken } from '#utils/jwt.js';
 import { hashPassword, verifyPassword } from '#utils/password.js';
 import {
   slug,
-  branding,
+  organisationBrandingUpdate,
   creation,
-  signup,
   planInput,
   planSelection,
   organisationUpdate,
@@ -29,6 +29,7 @@ import { billingSummary, monthOf } from './billing.js';
 import { BillingPeriod, Organisation, Plan, PlatformAdmin } from './models.js';
 
 const publicFields = 'slug name tagline themeColor logoUrl';
+const publicBrandingFields = publicFields + ' loginPage';
 
 async function findOrganisation(slugValue) {
   if (!slug.safeParse(slugValue).success) throw ApiError.notFound('Organisation not found');
@@ -62,7 +63,7 @@ async function resolveManagedOrganisation(req, res, next) {
 
 const planFields = 'name tier studentLimit examLimit currency studentRate examRate available';
 const organisationPlans = { audience: { $ne: 'individual' } };
-const selfService = { ...organisationPlans, available: true, tier: { $in: ['basic', 'pro'] } };
+const publicPlans = { ...organisationPlans, available: true, tier: { $in: ['basic', 'pro'] } };
 
 function snapshot(plan, customTerms) {
   const { _id, name, tier, studentLimit, examLimit } = plan;
@@ -77,12 +78,12 @@ function snapshot(plan, customTerms) {
   return terms;
 }
 
-async function provision({ owner, planId, customTerms, ...fields }, publicSignup = false) {
+async function provision({ owner, planId, customTerms, ...fields }) {
   const passwordHash = await hashPassword(owner.password);
   await transaction(async () => {
     const plan =
       planId &&
-      (await Plan.findOne({ _id: planId, ...organisationPlans, ...(publicSignup && selfService) }));
+      (await Plan.findOne({ _id: planId, ...organisationPlans }));
     if (planId && !plan) throw ApiError.badRequest('Select a plan that is available');
     if (!plan) throw ApiError.badRequest('Select a subscription plan');
     const org = await Organisation.create({
@@ -97,21 +98,18 @@ async function provision({ owner, planId, customTerms, ...fields }, publicSignup
 }
 
 export const publicSaasRouter = Router();
-publicSaasRouter.get('/plans', async (req, res) =>
-  sendSuccess(res, await Plan.find(selfService).sort('tier name').select(planFields).lean()),
-);
-publicSaasRouter.post('/register', authLimiter, validate({ body: signup }), async (req, res) =>
-  sendCreated(res, await provision(req.body, true)),
+publicSaasRouter.get('/plans', async (_req, res) =>
+  sendSuccess(res, await Plan.find(publicPlans).sort('tier name').select(planFields).lean()),
 );
 
 export const organisationRouter = Router();
 organisationRouter.get('/branding', async (req, res) => {
-  const { slug, name, logoUrl, themeColor, tagline } = await Organisation.findById(
+  const { slug, name, logoUrl, themeColor, tagline, loginPage } = await Organisation.findById(
     req.organisation._id,
   )
-    .select(publicFields)
+    .select(publicBrandingFields)
     .lean();
-  return sendSuccess(res, { slug, name, logoUrl, themeColor, tagline });
+  return sendSuccess(res, { slug, name, logoUrl, themeColor, tagline, loginPage });
 });
 function orgAdmin(req, res, next) {
   if (req.user.role !== 'admin') throw ApiError.forbidden();
@@ -137,16 +135,21 @@ organisationRouter.patch(
   '/branding',
   authenticate,
   orgAdmin,
-  validate({ body: branding.partial() }),
-  async (req, res) =>
-    sendSuccess(
+  validate({ body: organisationBrandingUpdate }),
+  async (req, res) => {
+    const { loginPage, ...brandingFields } = req.body;
+    for (const [key, value] of Object.entries(loginPage ?? {})) {
+      brandingFields['loginPage.' + key] = value;
+    }
+    return sendSuccess(
       res,
       await Organisation.findByIdAndUpdate(
         req.organisation._id,
-        { $set: req.body },
+        { $set: brandingFields },
         { new: true },
-      ).select(publicFields),
-    ),
+      ).select(publicBrandingFields),
+    );
+  },
 );
 const billingQuery = validate({
   query: z.object({
@@ -190,19 +193,20 @@ platformRouter.post(
 platformRouter.get(
   '/organisations',
   validate({
-    query: z.object({
+    query: withDateRange(z.object({
       page: paginationQuerySchema.shape.page.removeDefault().optional(),
       limit: paginationQuerySchema.shape.limit.removeDefault().optional(),
       after: slug.optional(),
       search: z.string().trim().max(120).optional(),
-    }),
+    }), DATE_FIELDS.created),
   }),
   async (req, res) => {
     const { page, limit, search } = req.query;
+    const dates = dateMatch(req.query, DATE_FIELDS.created);
     if (page !== undefined || limit !== undefined || search) {
       const paging = { page: page ?? 1, limit: limit ?? 20 };
       const { skip } = toMongoPagination(paging);
-      const filter = search ? { $or: anyFieldContains(['name', 'slug'], search) } : {};
+      const filter = { ...dates, ...(search && { $or: anyFieldContains(['name', 'slug'], search) }) };
       const [items, total] = await Promise.all([
         Organisation.find(filter)
           .sort('slug')
@@ -214,7 +218,7 @@ platformRouter.get(
       ]);
       return sendSuccess(res, items, { meta: paginationMeta({ ...paging, total }) });
     }
-    const filter = req.query.after ? { slug: { $gt: req.query.after } } : {};
+    const filter = { ...dates, ...(req.query.after && { slug: { $gt: req.query.after } }) };
     const rows = await Organisation.find(filter)
       .sort('slug')
       .limit(51)

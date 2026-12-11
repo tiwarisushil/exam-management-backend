@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from './helpers/tenant.js';
 
 import request from 'supertest';
+import { Types } from 'mongoose';
 
 import { ROLES } from '#config/constants.js';
+import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
 import { Board } from '#modules/boards/board.model.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
 import { Topic } from '#modules/topics/topic.model.js';
@@ -31,6 +33,60 @@ async function login(role, options) {
 }
 
 const auth = (token) => ({ authorization: `Bearer ${token}` });
+
+describe('admin: student attempt history', () => {
+  before(setupTestEnv);
+  after(teardownTestEnv);
+
+  it('filters attempt history by start date before applying the history limit', async () => {
+    const admin = await login(ROLES.ADMIN);
+    const { user: student } = await createUser({ role: ROLES.STUDENT });
+    const attempt = (date) => ({
+      studentId: student._id,
+      examId: new Types.ObjectId(),
+      sourceType: 'exam',
+      status: 'submitted',
+      startAt: new Date(date),
+      serverEndAt: new Date(+new Date(date) + 60_000),
+      snapshotVersion: 1,
+      shuffleSeed: 'attempt-date-filter',
+    });
+    const start = await ExamAttempt.create(attempt('2026-12-03T00:00:00.000Z'));
+    const end = await ExamAttempt.create({
+      ...attempt('2026-12-03T23:59:59.999Z'),
+      examId: undefined,
+      mockExamId: new Types.ObjectId(),
+      sourceType: 'mock_exam',
+    });
+    const earlier = await ExamAttempt.create(attempt('2026-12-02T23:59:59.999Z'));
+    await ExamAttempt.insertMany(
+      Array.from({ length: 200 }, () => attempt('2026-12-04T00:00:00.000Z')),
+    );
+
+    const read = (query) =>
+      request(app)
+        .get(`${prefix}/users/${student.id}/attempt-history`)
+        .set(auth(admin.token))
+        .query(query);
+
+    const filtered = (
+      await read({ dateField: 'startAt', dateFrom: '2026-12-03', dateTo: '2026-12-03' }).expect(200)
+    ).body.data;
+    assert.deepEqual(
+      filtered.items.map(({ attemptId }) => attemptId),
+      [end.id, start.id],
+    );
+    assert.equal(filtered.summary.total, 2);
+    assert.equal(filtered.summary.mocks, 1);
+
+    const through = (await read({ dateTo: '2026-12-03' }).expect(200)).body.data;
+    assert.deepEqual(
+      through.items.map(({ attemptId }) => attemptId),
+      [end.id, start.id, earlier.id],
+    );
+    await read({ dateFrom: '2026-12-04', dateTo: '2026-12-03' }).expect(422);
+  });
+});
 
 describe('admin: question type settings', () => {
   before(setupTestEnv);

@@ -1,3 +1,4 @@
+import { DATE_FIELDS, withDateRange } from '#utils/date-range.js';
 import { subjectQuestionTargetsInput } from '#modules/exams/subject-question-targets.js';
 import { examInstructionsSchema } from '#modules/exams/exam-instructions.validation.js';
 import { z } from 'zod';
@@ -80,27 +81,30 @@ export const setMockExamPaperSchema = paperMarking.extend({
     .max(20),
 });
 
-export const listMockExamsQuerySchema = paginationQuerySchema.extend({
-  sort: sortSchema([
-    'title',
-    'status',
-    'scheduleStart',
-    'scheduleEnd',
-    'publishedAt',
-    'createdAt',
-    'updatedAt',
-    'landingOrder',
-  ]).transform((sort) => sort?.replace(/\bschedule(?:Start|End)\b/g, 'publishedAt')),
-  status: z.enum(Object.values(EXAM_STATUS)).optional(),
-  subjectId: objectIdSchema.optional(),
-  boardId: objectIdSchema.optional(),
-  classId: objectIdSchema.optional(),
-  listedOnLanding: z
-    .enum(['true', 'false'])
-    .optional()
-    .transform((value) => (value === undefined ? undefined : value === 'true')),
-  search: z.string().trim().max(200).optional(),
-});
+export const listMockExamsQuerySchema = withDateRange(
+  paginationQuerySchema.extend({
+    sort: sortSchema([
+      'title',
+      'status',
+      'scheduleStart',
+      'scheduleEnd',
+      'publishedAt',
+      'createdAt',
+      'updatedAt',
+      'landingOrder',
+    ]).transform((sort) => sort?.replace(/\bschedule(?:Start|End)\b/g, 'publishedAt')),
+    status: z.enum(Object.values(EXAM_STATUS)).optional(),
+    subjectId: objectIdSchema.optional(),
+    boardId: objectIdSchema.optional(),
+    classId: objectIdSchema.optional(),
+    listedOnLanding: z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((value) => (value === undefined ? undefined : value === 'true')),
+    search: z.string().trim().max(200).optional(),
+  }),
+  DATE_FIELDS.mocks,
+);
 
 export const landingVisibilitySchema = z.object({
   listedOnLanding: z.boolean(),

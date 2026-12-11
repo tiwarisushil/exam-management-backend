@@ -6,7 +6,7 @@ Use a fresh MongoDB database on a replica set or Atlas. Account provisioning and
 
 1. Set MONGO_URI to the new database, configure Redis, and set SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD.
 2. From the backend, run `npm run db:indexes`, then `npm run seed:admin`. Apply indexes before serving traffic. The seed creates the platform super-admin.
-3. Start the API, worker and frontend. Open `/platform`, create an organisation, set its initial rates in currency minor units, and create its administrator.
+3. Start the API, worker and frontend. Sign in to `/platform` as Super Admin and open **Organisations → Create organisation** to set up its branding, administrator, and subscription.
 4. Open `/<slug>/login`. Organisation administrators can change branding and view usage in **Organisation branding and billing** on the admin overview. For demo content, set SEED_ORG_SLUG to the provisioned slug before running the demo seed.
 
 Academic API paths in the module descriptions below are relative to `/api/v1/orgs/<slug>`. Public branding is available at `GET /api/v1/orgs/<slug>/branding`. Platform management routes are under `/api/v1/platform`. Health and API documentation remain under the API prefix.
@@ -15,11 +15,11 @@ Billing periods follow UTC calendar months. The seat quantity is the highest con
 
 Tenant-owned models are created through tenantModel. Requests and workers enter an organisation context before database operations. Aggregations scope their foreign lookup pipelines as well as their input. New services must use the scoped models and scoped queue helpers. Media upload bytes pass through the authenticated API, which chooses the organisation folder for local storage or ImageKit.
 
-### Subscription plans and self-registration
+### Subscription plans and organisation creation
 
-In the platform dashboard, create Basic and Pro plans with an active student limit, a monthly regular exam limit, and usage rates. Available Basic and Pro plans appear on the public landing page. Custom plans are assigned from the organisation directory and may leave either limit blank for unlimited use.
+In the platform dashboard, create Basic and Pro plans with an active student limit, a monthly regular exam limit, and usage rates. Available Basic and Pro plans are listed by the public plan catalogue API. Custom plans can be assigned from the organisation directory.
 
-Organisations registered through the public landing page receive a branded sign-in URL after their administrator account is created. Super-admins can edit branding, assign a plan, and enable or disable access in the directory. The platform can still view usage for disabled organisations.
+Only Super Admins can create organisations. Each new organisation receives a branded sign-in URL once its first administrator account is created. Super Admins can edit branding, assign a plan, and enable or disable access in the directory. The platform can still view usage for disabled organisations.
 
 Plan edits apply to new assignments and registrations. Reassign a plan to apply its current limits to an existing organisation. Limits apply immediately and new rates take effect at the next UTC month boundary. Existing organisations without an assigned plan continue on their usage-based rates. Mock exams remain outside regular exam limits and billing.
 
@@ -346,3 +346,11 @@ With the SaaS demo API running locally and its Super Admin account available, ru
 The script signs in with the demo configuration and creates missing subjects, topics, boards, classes, and text questions through the Super Admin API. It uses the same curriculum fixtures as the organisation demo seed.
 
 For production password recovery, configure `SMTP_URL` for your TLS mail relay, `SMTP_FROM` for its authorized sender, and `FRONTEND_URL` for the public SPA origin. Without a relay, the production recovery endpoint returns HTTP 503.
+
+### Individual sign-in
+
+To use the fixed code `654321` locally, set `INDIVIDUAL_DEV_FIXED_OTP=true` in the backend's local `.env` and restart it. Production always generates a fresh code and requires `SMTP_URL` and `SMTP_FROM`.
+
+Create a Google OAuth client of type **Web application**. Start from the three `GOOGLE_*` entries in [the environment example](.env.example), replace the dummy client ID and secret in the backend environment, and register the exact `GOOGLE_REDIRECT_URI` as an authorized redirect URI in Google Cloud. For the default local API use `http://localhost:4000/api/v1/individual/auth/google/callback`. In production use the public HTTPS API origin followed by `/api/v1/individual/auth/google/callback` (or your configured API prefix). Set `FRONTEND_URL` to the public SPA origin and restart the backend.
+
+Apply the user indexes with `npm run db:indexes` before enabling Google sign-in in production. The unique Google account index prevents two accounts in the Individual workspace from claiming the same Google identity.

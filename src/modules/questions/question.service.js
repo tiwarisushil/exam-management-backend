@@ -1,3 +1,4 @@
+import { DATE_FIELDS, dateMatch } from '#utils/date-range.js';
 import { PERMISSIONS, roleHasPermission } from '#config/permissions.js';
 import { assertSubjectScope } from '#middlewares/authorize.js';
 import { assertBoardsUsable } from '#modules/boards/board.service.js';
@@ -43,7 +44,7 @@ export async function listQuestions(query, user) {
     topicId,
   } = query;
 
-  const filter = { ...readScope(user, query.subjectId) };
+  const filter = { ...readScope(user, query.subjectId), ...dateMatch(query, DATE_FIELDS.questions) };
   if (type) filter.type = type;
   if (classId) filter.classIds = toObjectId(classId);
   if (boardIds?.length) filter.boardIds = { $in: boardIds.map(toObjectId) };

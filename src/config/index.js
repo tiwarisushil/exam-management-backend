@@ -59,6 +59,12 @@ export const config = Object.freeze({
     lockSeconds: env.LOGIN_LOCK_SECONDS,
     smtpUrl: env.SMTP_URL,
     smtpFrom: env.SMTP_FROM,
+    individualFixedOtp: env.NODE_ENV !== 'production' && env.INDIVIDUAL_DEV_FIXED_OTP === 'true',
+    google: Object.freeze({
+      clientId: env.GOOGLE_CLIENT_ID,
+      clientSecret: env.GOOGLE_CLIENT_SECRET,
+      redirectUri: env.GOOGLE_REDIRECT_URI,
+    }),
     frontendUrl: env.FRONTEND_URL ?? env.CORS_ORIGINS[0] ?? 'http://localhost:5173',
   }),
 
@@ -91,6 +97,11 @@ function buildMediaConfig() {
       route: '/media/logos',
       urlEndpoint: `${localMediaOrigin}${env.API_PREFIX}/media/logos`,
       maxFileBytes: 10 * 1024 * 1024 - 1,
+    }),
+    thumbnails: Object.freeze({
+      route: '/media/thumbnails',
+      urlEndpoint: `${localMediaOrigin}${env.API_PREFIX}/media/thumbnails`,
+      maxFileBytes: 5 * 1024 * 1024,
     }),
     localPublicPath,
     maxFileBytes: Math.round(env.MEDIA_MAX_FILE_MB * 1024 * 1024),

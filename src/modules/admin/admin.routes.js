@@ -1,4 +1,9 @@
-import { analyticsQuery, organisationAnalytics } from '#modules/admin/analytics.service.js';
+import {
+  analyticsQuery,
+  organisationAnalytics,
+  organisationScoreRange,
+  scoreRangeQuery,
+} from '#modules/admin/analytics.service.js';
 import { idParamSchema } from '#utils/validators.js';
 import {
   peopleQuery,
@@ -45,6 +50,12 @@ adminRouter.get(
   '/analytics',
   validate({ query: analyticsQuery }),
   asyncHandler(async (req, res) => sendSuccess(res, await organisationAnalytics(req.query))),
+);
+
+adminRouter.get(
+  '/analytics/score-range',
+  validate({ query: scoreRangeQuery }),
+  asyncHandler(async (req, res) => sendSuccess(res, await organisationScoreRange(req.query))),
 );
 
 adminRouter.get(

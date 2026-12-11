@@ -146,15 +146,18 @@ describe('Individual learning and the Global bank', () => {
   });
 
   async function signup(email, academicProfile = {}) {
-    const session = await request(app)
+    const challenge = await request(app)
       .post(individual + '/auth/register')
       .send({
         fullName: 'Individual Learner',
         email,
-        password: PASSWORDS.valid,
-        role: 'admin',
         academicProfile,
       })
+      .expect(status(202));
+    assert.equal(challenge.headers['set-cookie'], undefined);
+    const session = await request(app)
+      .post(individual + '/auth/login')
+      .send({ challengeId: data(challenge).challengeId, code: '654321' })
       .expect(status(200));
     assert.equal(data(session).user.role, 'individual');
     assert.match(session.headers['set-cookie'][0], /Path=\/api\/v1\/individual\/auth/);
@@ -380,7 +383,7 @@ describe('Individual learning and the Global bank', () => {
     assert.equal((await catalog(outsider))[0].id, mock.id);
   });
 
-  it('isolates signup, reset, sessions and plans, and pins open attempts after plan removal', async () => {
+  it('isolates signup, sessions and plans, and pins open attempts after plan removal', async () => {
     await request(app)
       .get(learning + '/academic-options')
       .set(superAdmin)
@@ -512,6 +515,20 @@ describe('Individual learning and the Global bank', () => {
     );
     assert.equal(resumed.id, started.id);
     const attemptPath = individual + '/attempts/' + started.id;
+    const audiencePath = mockPath + '/audience';
+    const roster = data(await request(app).get(audiencePath).set(superAdmin).expect(status(200)));
+    assert.deepEqual(roster.students, []);
+    assert.deepEqual(
+      roster.outsideAudience.map(({ id, banned }) => [id, banned]),
+      [[learnerProfile.id, false]],
+    );
+    const banPath = audiencePath + '/students/' + learnerProfile.id;
+    await request(app).patch(banPath).set(superAdmin).send({ banned: true }).expect(status(200));
+    await request(app)
+      .get(attemptPath + '/paper')
+      .set(token)
+      .expect(status(403));
+    await request(app).patch(banPath).set(superAdmin).send({ banned: false }).expect(status(200));
     await request(app)
       .get(attemptPath + '/paper')
       .set(token)
@@ -531,20 +548,14 @@ describe('Individual learning and the Global bank', () => {
       .set('Cookie', session.headers['set-cookie'][0].split(';')[0])
       .send({})
       .expect(status(401));
-    const reset = data(
-      await request(app)
-        .post(individual + '/auth/forgot-password')
-        .send({ email: 'individual@exam.test' })
-        .expect(status(200)),
-    );
-    assert.match(reset.resetUrl, /\/individual\/reset-password/);
-    await request(app)
-      .post(individual + '/auth/reset-password')
-      .send({ token: reset.resetToken, newPassword: PASSWORDS.replacement })
-      .expect(status(200));
     await request(app)
       .post(individual + '/auth/login')
-      .send({ email: 'individual@exam.test', password: PASSWORDS.replacement })
+      .send({ email: 'individual@exam.test', password: PASSWORDS.valid })
+      .expect(status(422));
+    await request(app)
+      .post(individual + '/auth/refresh')
+      .set('Cookie', session.headers['set-cookie'][0].split(';')[0])
+      .send({})
       .expect(status(200));
   });
 

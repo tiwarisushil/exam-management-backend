@@ -1,3 +1,4 @@
+import { DATE_FIELDS, withDateRange } from '#utils/date-range.js';
 import { subjectQuestionTargetsInput } from '#modules/exams/subject-question-targets.js';
 import { examInstructionsSchema } from '#modules/exams/exam-instructions.validation.js';
 import { z } from 'zod';
@@ -95,14 +96,17 @@ export const setExamAssignmentsSchema = z.object({
   batches: z.array(z.string().trim().min(1).max(50)).max(200).default([]),
 });
 
-export const listExamsQuerySchema = paginationQuerySchema.extend({
-  sort: sortSchema(['title', 'status', 'scheduleStart', 'scheduleEnd', 'createdAt', 'updatedAt']),
-  status: z.enum(Object.values(EXAM_STATUS)).optional(),
-  subjectId: objectIdSchema.optional(),
-  classId: objectIdSchema.optional(),
-  boardId: objectIdSchema.optional(),
-  search: z.string().trim().max(200).optional(),
-});
+export const listExamsQuerySchema = withDateRange(
+  paginationQuerySchema.extend({
+    sort: sortSchema(['title', 'status', 'scheduleStart', 'scheduleEnd', 'createdAt', 'updatedAt']),
+    status: z.enum(Object.values(EXAM_STATUS)).optional(),
+    subjectId: objectIdSchema.optional(),
+    classId: objectIdSchema.optional(),
+    boardId: objectIdSchema.optional(),
+    search: z.string().trim().max(200).optional(),
+  }),
+  DATE_FIELDS.exams,
+);
 
 export const applicationsOpenSchema = z.object({
   applicationsOpen: z.boolean(),

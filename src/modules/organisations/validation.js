@@ -27,22 +27,21 @@ export const branding = z.object({
       ),
   ]),
 });
+const optionalLoginColor = z.string().regex(/^(?:#[a-f0-9]{6})?$/i).optional();
+export const organisationBrandingUpdate = branding.partial().extend({
+  loginPage: z.strictObject({
+    title: z.string().trim().max(60).optional(),
+    message: z.string().trim().max(160).optional(),
+    panelColor: optionalLoginColor,
+    accentColor: optionalLoginColor,
+  }).optional(),
+});
 const rates = z.object({
   currency: z.string().regex(/^[A-Z]{3}$/),
   studentRate: z.number().int().min(0).max(100000000),
   examRate: z.number().int().min(0).max(100000000),
 });
 export const planSelection = z.object({ planId: z.string().regex(/^[a-f\d]{24}$/i) });
-export const signup = branding.extend({
-  slug: slug.refine((value) => !['individual', 'login'].includes(value), 'This URL is reserved'),
-  ...planSelection.shape,
-  owner: z.object({
-    fullName: z.string().trim().min(2).max(120),
-    email: emailSchema,
-    password: passwordSchema,
-  }),
-});
-
 const organisationLimit = z.number().int().min(1).max(1_000_000);
 const customTerms = z.object({
   studentLimit: organisationLimit,
@@ -53,7 +52,16 @@ const customTerms = z.object({
   }),
   amountMinor: z.number().int().min(0).max(100_000_000).optional(),
 });
-export const creation = signup.extend({ customTerms: customTerms.optional() });
+export const creation = branding.extend({
+  slug: slug.refine((value) => !['individual', 'login'].includes(value), 'This URL is reserved'),
+  ...planSelection.shape,
+  owner: z.object({
+    fullName: z.string().trim().min(2).max(120),
+    email: emailSchema,
+    password: passwordSchema,
+  }),
+  customTerms: customTerms.optional(),
+});
 
 export const planInput = rates
   .extend({

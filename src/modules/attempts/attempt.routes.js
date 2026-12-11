@@ -6,6 +6,7 @@ import { requireAnyPermission, requirePermissions } from '#middlewares/authorize
 import { runtimeLimiter } from '#middlewares/rate-limiter.js';
 import { validate } from '#middlewares/validate.js';
 import * as controller from '#modules/attempts/attempt.controller.js';
+import { studentPerformanceQuery } from '#modules/reports/individual-performance.service.js';
 import {
   applyBodySchema,
   examIdParamSchema,
@@ -26,6 +27,12 @@ const canAttempt = requirePermissions(PERMISSIONS.ATTEMPT_TAKE);
 // Static paths before /:id/* so words are never treated as ObjectIds.
 attemptRouter.get('/mine', canAttempt, controller.mine);
 attemptRouter.get('/catalog', canAttempt, controller.catalog);
+attemptRouter.get(
+  '/analytics/mine',
+  requirePermissions(PERMISSIONS.RESULT_READ_OWN),
+  validate({ query: studentPerformanceQuery }),
+  controller.myAnalytics,
+);
 attemptRouter.get(
   '/results/mine',
   requireAnyPermission(PERMISSIONS.RESULT_READ_OWN, PERMISSIONS.RESULT_READ_ALL),

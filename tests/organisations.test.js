@@ -4,6 +4,7 @@ import { Organisation } from '#modules/organisations/models.js';
 import { createUser as registerAccount } from '#modules/users/user.service.js';
 import { billingSummary, recordUsage } from '#modules/organisations/billing.js';
 import assert from 'node:assert/strict';
+import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import request from 'supertest';
 import { before, after, describe, it } from './helpers/tenant.js';
 import {
@@ -22,6 +23,86 @@ import { User } from '#modules/users/user.model.js';
 describe('organisation boundaries', () => {
   before(setupTestEnv);
   after(teardownTestEnv);
+  it('uploads and publishes an organisation sign-in logo as an organisation admin', async (test) => {
+    const admin = await createUser();
+    const student = await createUser({ role: 'student' });
+    const school = await Organisation.findOne({ slug: 'test-school' }).lean();
+    const logo = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN1sAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const put = test.mock.method(S3Client.prototype, 'send', async (command) => {
+      assert.ok(command instanceof PutObjectCommand);
+      assert.equal(command.input.ContentType, 'image/png');
+      assert.deepEqual(command.input.Body, logo);
+      assert.match(command.input.Key, new RegExp('^exam-media/logos/' + school._id + '/s3-'));
+      return {};
+    });
+
+    async function bearer({ email, password }) {
+      const { body } = await request(app)
+        .post(prefix + '/auth/login')
+        .send({ email, password })
+        .expect(200);
+      return { Authorization: 'Bearer ' + body.data.accessToken };
+    }
+
+    const branding = prefix + '/branding';
+    const upload = () => request(app).post(branding + '/logo').type('application/octet-stream').send(logo);
+    const adminAuth = await bearer(admin);
+    await upload().expect(401);
+    await upload().set(await bearer(student)).expect(403);
+    assert.equal(put.mock.callCount(), 0);
+
+    const response = await upload().set(adminAuth).expect(201);
+    const { url } = response.body.data;
+    assert.equal(put.mock.callCount(), 1);
+    assert.equal((await request(app).get(branding).expect(200)).body.data.logoUrl, '');
+    await request(app).patch(branding).set(adminAuth).send({ logoUrl: url }).expect(200);
+    assert.equal((await request(app).get(branding).expect(200)).body.data.logoUrl, url);
+    await request(app).patch(branding).set(adminAuth).send({ logoUrl: '' }).expect(200);
+    assert.equal((await request(app).get(branding).expect(200)).body.data.logoUrl, '');
+  });
+
+  it('lets an organisation admin customise only their organisation sign-in page', async () => {
+    const admin = await createUser();
+    const student = await createUser({ role: 'student' });
+    const school = await Organisation.findOne({ slug: 'test-school' }).lean();
+    await Organisation.create({
+      slug: 'another-brand-school',
+      name: 'Another School',
+      subscription: school.subscription,
+    });
+    async function bearer({ email, password }) {
+      const { body } = await request(app).post(prefix + '/auth/login').send({ email, password }).expect(200);
+      return { Authorization: 'Bearer ' + body.data.accessToken };
+    }
+    const adminAuth = await bearer(admin);
+    const studentAuth = await bearer(student);
+    const branding = prefix + '/branding';
+    const otherBranding = root + '/orgs/another-brand-school/branding';
+    const loginPage = {
+      title: 'Welcome to Test School',
+      message: 'Use the email you registered with.',
+      panelColor: '#faf0e1',
+      accentColor: '#452b8b',
+    };
+
+    await request(app).patch(branding).send({ loginPage }).expect(401);
+    await request(app).patch(branding).set(studentAuth).send({ loginPage }).expect(403);
+    await request(app).patch(otherBranding).set(adminAuth).send({ loginPage }).expect(401);
+    await request(app).patch(branding).set(adminAuth).send({ loginPage: { accentColor: 'red' } }).expect(422);
+    assert.equal((await request(app).get(branding).expect(200)).body.data.loginPage, undefined);
+
+    await request(app).patch(branding).set(adminAuth).send({ loginPage }).expect(200);
+    assert.deepEqual((await request(app).get(branding).expect(200)).body.data.loginPage, loginPage);
+    assert.equal((await request(app).get(otherBranding).expect(200)).body.data.loginPage, undefined);
+
+    await request(app).patch(branding).set(adminAuth).send({ loginPage: { title: '' } }).expect(200);
+    await request(app).patch(branding).set(adminAuth).send({ tagline: 'A new term' }).expect(200);
+    assert.deepEqual((await request(app).get(branding).expect(200)).body.data.loginPage, { ...loginPage, title: '' });
+  });
+
   it('provisions custom limits, externally settled prices and admin-selected expiry dates', async () => {
     const email = 'custom-pricing@example.test';
     await PlatformAdmin.create({ email, passwordHash: await hashPassword(PASSWORDS.valid) });
@@ -324,7 +405,7 @@ describe('organisation boundaries', () => {
     assert.equal(after.seats, before.seats + 8);
     assert.equal(after.peakSeats, Math.max(before.peakSeats, after.seats));
   });
-  it('provisions from a public plan, enforces quotas and allows platform access controls', async () => {
+  it('allows only Super Admins to create organisations and enforces plan limits and access controls', async () => {
     await Plan.updateOne({ name: 'Test plan' }, { $set: { available: false } });
     const platform = root + '/platform';
     const email = 'plans@school.test';
@@ -380,10 +461,13 @@ describe('organisation boundaries', () => {
     };
     await request(app)
       .post(root + '/saas/register')
-      .send({ ...signup, planId: custom._id })
-      .expect(400);
+      .send(signup)
+      .expect(404);
+    await request(app).post(platform + '/organisations').send(signup).expect(401);
+    assert.equal(await Organisation.exists({ slug: signup.slug }), null);
     const signupResponse = await request(app)
-      .post(root + '/saas/register')
+      .post(platform + '/organisations')
+      .set(auth)
       .send(signup)
       .expect(201);
     assert.equal(signupResponse.body.data.loginPath, '/plan-school/login');
@@ -394,6 +478,13 @@ describe('organisation boundaries', () => {
       .send({ email, password: PASSWORDS.valid })
       .expect(200);
     const owner = { authorization: 'Bearer ' + session.body.data.accessToken };
+    const unauthorized = { ...signup, slug: 'owner-created-school' };
+    await request(app)
+      .post(platform + '/organisations')
+      .set(owner)
+      .send(unauthorized)
+      .expect(403);
+    assert.equal(await Organisation.exists({ slug: unauthorized.slug }), null);
     const student = {
       email: 'student@plan.test',
       role: 'student',

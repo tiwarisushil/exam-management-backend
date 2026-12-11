@@ -1,3 +1,4 @@
+import { DATE_FIELDS, withDateRange } from '#utils/date-range.js';
 import { z } from 'zod';
 
 import { ROLE_VALUES } from '#config/constants.js';
@@ -6,6 +7,8 @@ import { paginationQuerySchema, sortSchema } from '#utils/pagination.js';
 import { emailSchema, objectIdSchema, passwordSchema } from '#utils/validators.js';
 
 export { idParamSchema, objectIdSchema } from '#utils/validators.js';
+
+export const attemptHistoryQuerySchema = withDateRange(z.object({}), DATE_FIELDS.attempts);
 
 const organisationRoles = ROLE_VALUES.filter((role) => role !== 'individual');
 
@@ -33,14 +36,17 @@ export const updateUserSchema = z
   .partial()
   .refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update');
 
-export const listUsersQuerySchema = paginationQuerySchema.extend({
-  sort: sortSchema(['fullName', 'email', 'role', 'status', 'batch', 'createdAt', 'lastLoginAt']),
-  role: z.enum(organisationRoles).optional(),
-  status: z.enum(Object.values(USER_STATUS)).optional(),
-  batch: z.string().trim().max(50).optional(),
-  excludeBatch: z.string().trim().min(1).max(50).optional(),
-  unassignedBatch: z.literal('true').optional(),
-  subjectId: objectIdSchema.optional(),
-  classId: objectIdSchema.optional(),
-  search: z.string().trim().max(120).optional(),
-});
+export const listUsersQuerySchema = withDateRange(
+  paginationQuerySchema.extend({
+    sort: sortSchema(['fullName', 'email', 'role', 'status', 'batch', 'createdAt', 'lastLoginAt']),
+    role: z.enum(organisationRoles).optional(),
+    status: z.enum(Object.values(USER_STATUS)).optional(),
+    batch: z.string().trim().max(50).optional(),
+    excludeBatch: z.string().trim().min(1).max(50).optional(),
+    unassignedBatch: z.literal('true').optional(),
+    subjectId: objectIdSchema.optional(),
+    classId: objectIdSchema.optional(),
+    search: z.string().trim().max(120).optional(),
+  }),
+  DATE_FIELDS.accounts,
+);

@@ -1,5 +1,5 @@
 import { organisationId } from '#modules/organisations/context.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
 
 import express from 'express';
@@ -55,6 +55,23 @@ export async function saveLogo(buffer, owner) {
   return { url: `${media.logos.urlEndpoint}/${owner}/${name}` };
 }
 
+export const parsePaperThumbnail = express.raw({
+  type: 'application/octet-stream',
+  limit: media.thumbnails.maxFileBytes,
+});
+
+export async function savePaperThumbnail(buffer, paperId) {
+  const detected = Buffer.isBuffer(buffer) && detectImageType(buffer);
+  if (!detected) throw ApiError.badRequest('Choose a PNG, JPEG, WebP or GIF thumbnail');
+
+  const owner = String(organisationId());
+  // Repeating the same publish upload writes to the same object.
+  const digest = createHash('sha256').update(String(paperId)).update(buffer).digest('hex');
+  const name = `s3-${digest}.${detected.ext}`;
+  await storeImage('thumbnails', owner, name, buffer, detected.type);
+  return `${media.thumbnails.urlEndpoint}/${owner}/${name}`;
+}
+
 /** Saves an uploaded image and returns the same reference shape as S3. */
 export async function saveImage(buffer, { subjectId, fileName }) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
@@ -86,24 +103,24 @@ export async function saveImage(buffer, { subjectId, fileName }) {
 
 /**
  * Public, read-only file serving. Image tags cannot send a bearer token, so
- * like S3 URLs these are unauthenticated; names carry 96 random bits.
- * Headers stop a file from ever being interpreted as anything but an image.
+ * these routes sign opaque object names without giving the bucket public access.
  */
 export function mediaFiles(prefix) {
   const router = express.Router();
 
   if (s3) {
-    const logos = prefix === 'logos';
-    const pattern = logos
-      ? /^\/(?:platform|[a-f0-9]{24})\/s3-[a-f0-9]{24}\.(?:jpg|png|gif|webp)$/
-      : /^\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\/s3-[a-f0-9]{24}-[a-z0-9-]+\.(?:jpg|png|gif|webp)$/;
+    const patterns = {
+      logos: /^\/(?:platform|[a-f0-9]{24})\/s3-[a-f0-9]{24}\.(?:jpg|png|gif|webp)$/,
+      thumbnails: /^\/[a-f0-9]{24}\/s3-[a-f0-9]{64}\.(?:jpg|png|gif|webp)$/,
+      questions: /^\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\/s3-[a-f0-9]{24}-[a-z0-9-]+\.(?:jpg|png|gif|webp)$/,
+    };
     router.get(
-      logos ? '/:owner/:fileName' : '/:organisation/:folder/:fileName',
+      prefix === 'questions' ? '/:organisation/:folder/:fileName' : '/:owner/:fileName',
       async (req, res, next) => {
-        if (!pattern.test(req.path)) return next('route');
+        if (!patterns[prefix].test(req.path)) return next('route');
         const command = new GetObjectCommand({
           Bucket: media.bucket,
-          Key: 'exam-media/' + (logos ? 'logos' : 'questions') + req.path,
+          Key: 'exam-media/' + prefix + req.path,
         });
         const url = await getSignedUrl(s3, command, { expiresIn: 300 });
         res.set('Cache-Control', 'no-store').redirect(url);

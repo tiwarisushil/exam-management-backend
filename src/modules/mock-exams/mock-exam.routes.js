@@ -12,6 +12,17 @@ import { PERMISSIONS } from '#config/permissions.js';
 import { authenticate } from '#middlewares/authenticate.js';
 import { requirePermissions } from '#middlewares/authorize.js';
 import { validate } from '#middlewares/validate.js';
+import { audienceGroupsSchema, listAudienceStudents } from '#modules/exams/paper-audience.js';
+import {
+  audienceBanSchema,
+  audienceBulkBanSchema,
+  audienceStudentParams,
+  getPublishedAudience,
+  setPublishedAudienceBan,
+  setPublishedAudienceBans,
+} from '#modules/exams/published-audience.service.js';
+import { parsePublication } from '#modules/exams/paper-publication.middleware.js';
+import { parsePaperThumbnail } from '#modules/media/s3-storage.js';
 import * as controller from '#modules/mock-exams/mock-exam.controller.js';
 import {
   createMockExamSchema,
@@ -32,6 +43,12 @@ const canLanding = requirePermissions(PERMISSIONS.MOCK_EXAM_LANDING);
 
 mockExamRouter.use(authenticate);
 platformMockExamRouter.use(authenticate);
+mockExamRouter.post(
+  '/audience-students',
+  canPublish,
+  validate({ body: audienceGroupsSchema }),
+  async (req, res) => sendSuccess(res, await listAudienceStudents(req.body)),
+);
 
 mockExamRouter.patch(
   '/:id/metadata',
@@ -71,6 +88,48 @@ authoringRouter
   )
   .delete(canManage, validate({ params: idParamSchema }), controller.remove);
 
+authoringRouter.get(
+  '/:id/audience',
+  canPublish,
+  validate({ params: idParamSchema }),
+  async (req, res) =>
+    sendSuccess(res, await getPublishedAudience(req.params.id, req.user, { mock: true })),
+);
+
+authoringRouter.patch(
+  '/:id/audience/students',
+  canPublish,
+  validate({ params: idParamSchema, body: audienceBulkBanSchema }),
+  async (req, res) =>
+    sendSuccess(
+      res,
+      await setPublishedAudienceBans(
+        req.params.id,
+        req.body.studentIds,
+        req.body.banned,
+        req.user,
+        { mock: true },
+      ),
+    ),
+);
+
+authoringRouter.patch(
+  '/:id/audience/students/:studentId',
+  canPublish,
+  validate({ params: audienceStudentParams, body: audienceBanSchema }),
+  async (req, res) =>
+    sendSuccess(
+      res,
+      await setPublishedAudienceBan(
+        req.params.id,
+        req.params.studentId.toLowerCase(),
+        req.body.banned,
+        req.user,
+        { mock: true },
+      ),
+    ),
+);
+
 authoringRouter.put(
   '/:id/paper',
   canManage,
@@ -82,7 +141,16 @@ authoringRouter.post(
   '/:id/publish',
   canPublish,
   validate({ params: idParamSchema }),
+  parsePublication,
   controller.publish,
+);
+
+authoringRouter.put(
+  '/:id/thumbnail',
+  canPublish,
+  validate({ params: idParamSchema }),
+  parsePaperThumbnail,
+  controller.replaceThumbnail,
 );
 
 authoringRouter.post(

@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { Types } from 'mongoose';
 import request from 'supertest';
 import { before, after, it, fixtureId } from './helpers/tenant.js';
-import { app, prefix, root, setupTestEnv, teardownTestEnv } from './helpers/test-env.js';
+import {
+  app,
+  prefix,
+  resetState,
+  root,
+  setupTestEnv,
+  teardownTestEnv,
+} from './helpers/test-env.js';
 import { createUser, PASSWORDS } from './helpers/factories.js';
 import { Organisation, PlatformAdmin } from '#modules/organisations/models.js';
 import { withOrganisation } from '#modules/organisations/context.js';
@@ -574,4 +581,202 @@ it('scopes analytics, reports platform totals, and supports platform admin drill
   assert.equal(learnerMock.result.subjectPerformance[0].name, 'Algebra');
   assert.equal(learnerMock.result.items.length, 3);
   await platformRead({ ...activityQuery, mockExamId: new Types.ObjectId().toString() }).expect(404);
+});
+
+it('counts exact percentages and inclusive ranges within the selected score scope', async () => {
+  await resetState();
+  const admin = await createUser();
+  const first = await createUser({ role: 'student', batch: 'BATCH-A' });
+  const second = await createUser({ role: 'student', batch: 'BATCH-B' });
+  const decimal = await createUser({ role: 'student', batch: 'BATCH-A' });
+  const zero = await createUser({ role: 'student', batch: 'BATCH-A' });
+  const now = new Date();
+  const mock = await MockExam.create({
+    title: 'Range scores',
+    durationMinutes: 30,
+    createdBy: admin.user._id,
+  });
+  const base = {
+    sourceType: 'mock_exam',
+    mockExamId: mock._id,
+    studentId: first.user._id,
+    maxScore: 10,
+    gradedAt: now,
+  };
+  await Result.create(
+    [
+      { ...base, score: 6 },
+      { ...base, score: 8, studentId: second.user._id },
+      { ...base, score: 1, maxScore: 3, studentId: decimal.user._id },
+      { ...base, score: 0, studentId: zero.user._id },
+      { ...base, score: 0, maxScore: 0, studentId: new Types.ObjectId() },
+      {
+        ...base,
+        score: 7,
+        gradedAt: new Date(+now - 8 * 86_400_000),
+        studentId: new Types.ObjectId(),
+      },
+      { ...base, score: 7, mockExamId: new Types.ObjectId(), studentId: new Types.ObjectId() },
+    ].map((result) => ({ ...result, attemptId: new Types.ObjectId() })),
+  );
+
+  const { body } = await request(app)
+    .post(prefix + '/auth/login')
+    .send({ email: admin.email, password: admin.password })
+    .expect(200);
+  const read = (query) =>
+    request(app)
+      .get(prefix + '/admin/analytics/score-range')
+      .set('Authorization', 'Bearer ' + body.data.accessToken)
+      .query({ days: 7, id: mock.id, source: 'mock_exam', ...query });
+
+  const count = async (query) => (await read(query).expect(200)).body.data;
+  assert.deepEqual(await count({ min: 60, max: 80 }), { count: 2, total: 4 });
+  assert.deepEqual(await count({ min: 33.33, max: 33.33 }), { count: 1, total: 4 });
+  assert.deepEqual(await count({ min: 0, max: 0 }), { count: 1, total: 4 });
+  assert.deepEqual(await count({ min: 60, max: 80, batch: 'BATCH-A' }), { count: 1, total: 3 });
+  assert.deepEqual(await count({ min: 60, max: 80, id: undefined }), { count: 3, total: 5 });
+  assert.deepEqual(await count({ min: 90, max: 100 }), { count: 0, total: 4 });
+  await read({ min: 80, max: 60 }).expect(422);
+  await read({ min: 0, max: 101 }).expect(422);
+  await read({ min: 0, max: 100, id: new Types.ObjectId().toString() }).expect(404);
+});
+
+it('reports published performance for a single individual and filters by attempt date', async () => {
+  await resetState();
+  const started = new Date('2026-10-15T18:00:00Z');
+  const submitted = new Date('2026-10-15T18:20:00Z');
+  const { learner, otherLearner, attempt, subject } = await withPlatformScope(async () => {
+    const { user: learner } = await createUser({ role: 'individual' });
+    const { user: otherLearner } = await createUser({ role: 'individual' });
+    const mock = await MockExam.create({
+      title: 'Individual practice',
+      durationMinutes: 30,
+      createdBy: learner._id,
+    });
+    const subject = new Types.ObjectId();
+    const question = new Types.ObjectId();
+    await MockExamSnapshot.create({
+      mockExamId: mock._id,
+      version: 1,
+      markingScheme: 'question',
+      paper: [
+        {
+          questionId: question,
+          subjectId: subject,
+          subjectName: 'Algebra',
+          sectionId: new Types.ObjectId(),
+          order: 1,
+          type: 'fill_blank',
+          marks: 2,
+        },
+      ],
+      totalMarks: 2,
+      durationMinutes: 30,
+      publishedBy: learner._id,
+    });
+    const entry = {
+      mockExamId: mock._id,
+      sourceType: 'mock_exam',
+      status: 'graded',
+      startAt: started,
+      serverEndAt: submitted,
+      submittedAt: submitted,
+      snapshotVersion: 1,
+      shuffleSeed: 'individual-performance',
+    };
+    const attempt = await ExamAttempt.create({ ...entry, studentId: learner._id });
+    const unpublished = await ExamAttempt.create({ ...entry, studentId: otherLearner._id });
+    const result = {
+      sourceType: 'mock_exam',
+      mockExamId: mock._id,
+      gradedAt: submitted,
+      score: 1,
+      maxScore: 2,
+      correctCount: 1,
+      unansweredCount: 1,
+    };
+    await Result.create([
+      { ...result, attemptId: attempt._id, studentId: learner._id, isPublished: true },
+      { ...result, attemptId: unpublished._id, studentId: otherLearner._id, score: 2 },
+    ]);
+    await AttemptAnswer.create({
+      attemptId: attempt._id,
+      examId: mock._id,
+      questionId: question,
+      awardedMarks: 1,
+      savedAt: submitted,
+    });
+    return { learner, otherLearner, attempt, subject };
+  });
+
+  const email = 'individual-performance@example.test';
+  await PlatformAdmin.create({ email, passwordHash: await hashPassword(PASSWORDS.valid) });
+  const session = await request(app)
+    .post(root + '/platform/login')
+    .send({ email, password: PASSWORDS.valid })
+    .expect(200);
+  const read = async (query = {}) =>
+    (
+      await request(app)
+        .get(root + '/platform/analytics/dashboard')
+        .set('Authorization', 'Bearer ' + session.body.data.accessToken)
+        .query({ view: 'individuals', id: learner.id, ...query })
+        .expect(200)
+    ).body.data.performance;
+
+  const performance = await read();
+  assert.deepEqual(performance.summary, {
+    started: 1,
+    completed: 1,
+    scored: 1,
+    average: 50,
+    best: 50,
+    correct: 1,
+    wrong: 0,
+    unanswered: 1,
+  });
+  assert.deepEqual(performance.trend, [
+    { _id: attempt.id, startAt: started.toISOString(), percentage: 50 },
+  ]);
+  assert.deepEqual(performance.distribution, [{ _id: 40, count: 1 }]);
+  assert.equal(performance.items[0].attemptId, attempt.id);
+  assert.equal(performance.items[0].percent, 50);
+  assert.equal(performance.subjects[0].subjectId, String(subject));
+  assert.equal(performance.subjects[0].proficiencyPercent, 50);
+  assert.equal((await read({ dateFrom: '2026-10-15', dateTo: '2026-10-15' })).summary.started, 1);
+  assert.deepEqual((await read({ dateFrom: '2026-10-16' })).items, []);
+  const pending = await read({ id: otherLearner.id });
+  assert.equal(pending.summary.scored, 0);
+  assert.equal(pending.items[0].percent, null);
+  assert.deepEqual(pending.subjects, []);
+  assert.deepEqual(pending.trend, []);
+
+  const ownAnalyticsPath = root + '/individual/analytics';
+  await request(app).get(ownAnalyticsPath).expect(401);
+  const challenge = await request(app)
+    .post(root + '/individual/auth/otp/request')
+    .send({ email: learner.email })
+    .expect(202);
+  const learnerLogin = await request(app)
+    .post(root + '/individual/auth/login')
+    .send({ challengeId: challenge.body.data.challengeId, code: '654321' })
+    .expect(200);
+  const learnerAuth = 'Bearer ' + learnerLogin.body.data.accessToken;
+  const own = async (filters, expectedStatus = 200) =>
+    request(app)
+      .get(ownAnalyticsPath)
+      .set('Authorization', learnerAuth)
+      .query(filters)
+      .expect(expectedStatus);
+
+  const ownPerformance = (await own({ id: otherLearner.id })).body.data;
+  assert.deepEqual(ownPerformance.summary, performance.summary);
+  assert.deepEqual(
+    ownPerformance.items.map(({ attemptId }) => attemptId),
+    [attempt.id],
+  );
+  assert.deepEqual(ownPerformance.subjects, performance.subjects);
+  assert.deepEqual((await own({ dateFrom: '2026-10-16' })).body.data.items, []);
+  await own({ dateFrom: '2026-10-16', dateTo: '2026-10-15' }, 422);
 });

@@ -1,9 +1,11 @@
 import { Router } from 'express';
+import { z } from 'zod';
 
 import { PERMISSIONS } from '#config/permissions.js';
 import { requirePermissions } from '#middlewares/authorize.js';
 import { validate } from '#middlewares/validate.js';
 import { sendCreated, sendNoContent, sendSuccess } from '#utils/api-response.js';
+import { DATE_FIELDS, withDateRange } from '#utils/date-range.js';
 
 import * as service from './batch.service.js';
 import {
@@ -19,7 +21,9 @@ batchRouter.use(requirePermissions(PERMISSIONS.USER_MANAGE));
 
 batchRouter
   .route('/')
-  .get(async (_req, res) => sendSuccess(res, await service.listBatches()))
+  .get(validate({ query: withDateRange(z.object({}), DATE_FIELDS.created) }), async (req, res) =>
+    sendSuccess(res, await service.listBatches(req.query)),
+  )
   .post(validate({ body: batchCreateSchema }), async (req, res) =>
     sendCreated(res, await service.createBatch(req.body.name, req.body.classIds)),
   )

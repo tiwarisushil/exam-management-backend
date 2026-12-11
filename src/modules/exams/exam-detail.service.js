@@ -96,12 +96,12 @@ function summarizePaper(sections) {
 }
 
 /** Each check is reported individually so the UI can show a publish checklist. */
-export async function getPublishReadiness(exam, paper) {
+export async function getPublishReadiness(exam, paper, { groupAudience = false } = {}) {
   const now = new Date();
   const questions = paper ?? (await paperQuestions(exam));
   const inactive = questions.filter((question) => !question.isActive).length;
   const missing = exam.questions.length - questions.length;
-  const reachable = await countReachableStudents(exam._id);
+  const reachable = await countReachableStudents(exam._id, exam.excludedStudentIds);
   const windowMinutes = (exam.scheduleEnd - exam.scheduleStart) / 60_000;
   const emptySections = exam.sections.filter(
     (section) => !exam.questions.some((entry) => String(entry.sectionId) === section.id),
@@ -135,7 +135,7 @@ export async function getPublishReadiness(exam, paper) {
       code: 'HAS_STUDENTS',
       label: 'Students are assigned, or self-enrolment is open',
       // Assignment is optional: batch/class papers assign students; open papers use self-enrol.
-      passed: reachable > 0 || Boolean(exam.applicationsOpen),
+      passed: groupAudience || reachable > 0 || Boolean(exam.applicationsOpen),
     },
     {
       code: 'STARTS_IN_FUTURE',

@@ -14,7 +14,7 @@ export async function listAvailableMocksForStudent(studentId) {
     $or: [{ ownerId: { $exists: false } }, { ownerId: student._id }],
   })
     .select(
-      'title description subjectIds classIds durationMinutes totalMarks listedOnLanding landingOrder organisationAudience eligibility planIds price ownerId',
+      'title thumbnailUrl description subjectIds classIds durationMinutes totalMarks listedOnLanding landingOrder organisationAudience eligibility planIds price ownerId excludedStudentIds',
     )
     .populate('subjectIds', 'code name')
     .populate('classIds', 'code name')
@@ -46,6 +46,7 @@ export async function listAvailableMocksForStudent(studentId) {
       }),
       kind: 'mock_exam',
       title: mock.title,
+      thumbnailUrl: mock.thumbnailUrl ?? null,
       description: mock.description ?? '',
       subjectIds: (mock.subjectIds ?? []).map(serializeRef),
       classIds: (mock.classIds ?? []).map(serializeRef),

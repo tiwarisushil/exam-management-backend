@@ -1,3 +1,4 @@
+import { DATE_FIELDS, dateMatch } from '#utils/date-range.js';
 import { EXAM_STATUS, QUESTION_TYPE_VALUES, ROLES } from '#config/constants.js';
 import { Board } from '#modules/boards/board.model.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
@@ -87,10 +88,13 @@ export async function listTeacherMetrics({
   status,
   subjectId,
   classId,
+  dateField,
+  dateFrom,
+  dateTo,
 }) {
   const thirtyDaysAgo = new Date(Date.now() - 30 * DAY_MS);
 
-  const match = { role: ROLES.TEACHER };
+  const match = { role: ROLES.TEACHER, ...dateMatch({ dateField, dateFrom, dateTo }, DATE_FIELDS.accounts) };
   if (status) match.status = status;
   if (subjectId) match.subjects = toObjectId(subjectId);
   if (classId) match.classes = toObjectId(classId);

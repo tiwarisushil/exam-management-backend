@@ -68,6 +68,10 @@ const envSchema = z.object({
     .regex(/^smtps?:\/\//)
     .optional(),
   SMTP_FROM: z.string().email().optional(),
+  INDIVIDUAL_DEV_FIXED_OTP: z.enum(['true', 'false']).default('false'),
+  GOOGLE_CLIENT_ID: z.string().trim().min(1).optional(),
+  GOOGLE_CLIENT_SECRET: z.string().trim().min(1).optional(),
+  GOOGLE_REDIRECT_URI: z.url({ protocol: /^https?$/ }).optional(),
 
   // Public SPA origin used in password recovery emails.
   FRONTEND_URL: z

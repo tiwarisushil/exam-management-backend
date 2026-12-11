@@ -15,7 +15,15 @@ export const requestLogger = pinoHttp({
     return 'info';
   },
   serializers: {
-    req: (req) => ({ id: req.id, method: req.method, url: req.url }),
+    req: (req) => {
+      const path = req.url?.split('?')[0];
+      const googleCallback = `${config.server.apiPrefix}/individual/auth/google/callback`;
+      return {
+        id: req.id,
+        method: req.method,
+        url: path?.toLowerCase().replace(/\/$/, '') === googleCallback ? path : req.url,
+      };
+    },
     res: (res) => ({ statusCode: res.statusCode }),
   },
 });
