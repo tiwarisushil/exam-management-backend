@@ -44,10 +44,8 @@ async function resolveExamAudience(exam) {
     ...(await studentGroupConditions(batches, classes)),
   ];
   return {
-    filter: exam.applicationsOpen
-      ? { role: ROLES.STUDENT }
-      : { role: ROLES.STUDENT, $or: conditions },
-    mode: exam.applicationsOpen ? 'self_enrolment' : 'assigned',
+    filter: { role: ROLES.STUDENT, $or: conditions },
+    mode: 'assigned',
     batches: batches.filter((code) => !classes.has(code)),
     classes: [...classes.values()].map(({ code, name }) => ({ code, name })),
     assignedStudentCount: studentIds.length,

@@ -24,6 +24,7 @@ import { toMongoPagination } from '#utils/pagination.js';
 import { hashPassword } from '#utils/password.js';
 import { anyFieldContains } from '#utils/search.js';
 import { moveToBin } from '#utils/soft-delete.js';
+import { randomBytes } from 'node:crypto';
 
 export async function listUsers(query) {
   const {
@@ -101,18 +102,25 @@ async function serializeUsers(users) {
 }
 
 export async function createUser(payload) {
+  if (payload.role === ROLES.STUDENT && !payload.email && !(payload.registrationNumber && payload.dateOfBirth)) {
+    throw ApiError.badRequest('Email is optional only with registration number and date of birth');
+  }
   // An account in the recycle bin still owns its email, so check those too.
-  if (await User.exists({ email: payload.email }).setOptions({ includeDeleted: true })) {
+  if (payload.email && await User.exists({ email: payload.email }).setOptions({ includeDeleted: true })) {
     throw ApiError.conflict(
       'An account with this email already exists (it may be in the recycle bin)',
       { code: 'EMAIL_TAKEN' },
     );
   }
+  const registrationNumber = normalizeRegistrationNumber(payload.registrationNumber);
+  if (registrationNumber && await User.exists({ registrationNumber }).setOptions({ includeDeleted: true })) {
+    throw ApiError.conflict('Registration number already exists in this organisation', { code: 'REGISTRATION_NUMBER_TAKEN' });
+  }
   await assertSubjectsExist(payload.role, payload.subjects ?? []);
   const supportsClasses = [ROLES.TEACHER, ROLES.STUDENT].includes(payload.role);
   const classes = supportsClasses ? await assertClassesUsable(payload.classes, 'classes') : [];
 
-  const passwordHash = await hashPassword(payload.password);
+  const passwordHash = await hashPassword(payload.password ?? randomTemporarySecret());
   return transaction(async () => {
     const boardId = payload.role === ROLES.STUDENT ? payload.boardId : undefined;
     if (boardId) await assertBoardsUsable([boardId], 'boardId');
@@ -127,6 +135,11 @@ export async function createUser(payload) {
     const user = await User.create({
       fullName: payload.fullName,
       email: payload.email,
+      registrationNumber,
+      ...(payload.dateOfBirth && {
+        dateOfBirthHash: await hashPassword(payload.dateOfBirth),
+        hasDateOfBirth: true,
+      }),
       role: payload.role,
       passwordHash,
       subjects: payload.role === ROLES.TEACHER ? (payload.subjects ?? []) : [],
@@ -140,6 +153,62 @@ export async function createUser(payload) {
   });
 }
 
+function normalizeRegistrationNumber(value) {
+  const normalized = value?.trim().toUpperCase();
+  return normalized || undefined;
+}
+
+function randomTemporarySecret() {
+  return randomBytes(32).toString('base64url');
+}
+
+export async function bulkCreateStudents({ classId, batch, students }) {
+  const [validatedClassId] = await assertClassesUsable([classId], 'classId');
+  const normalizedBatch = batch?.trim() || undefined;
+  await reserveCustomBatches([normalizedBatch]);
+  await assertBatchAudience(normalizedBatch, [[validatedClassId]]);
+
+  const results = [];
+  for (const [index, row] of students.entries()) {
+    const email = row.email?.trim().toLowerCase();
+    const registrationNumber = normalizeRegistrationNumber(row.registrationNumber);
+    if (email && await User.exists({ email }).setOptions({ includeDeleted: true })) {
+      results.push({ row: index + 1, email, status: 'error', message: 'Email already exists' });
+      continue;
+    }
+    if (registrationNumber && await User.exists({ registrationNumber }).setOptions({ includeDeleted: true })) {
+      results.push({ row: index + 1, email, registrationNumber, status: 'error', message: 'Registration number already exists' });
+      continue;
+    }
+    try {
+      const temporaryPassword = email ? randomTemporarySecret() + 'A1a' : randomTemporarySecret();
+      const passwordHash = await hashPassword(temporaryPassword);
+      const user = await User.create({
+        fullName: row.fullName.trim(),
+        ...(email && { email }),
+        ...(registrationNumber && { registrationNumber }),
+        ...(row.dateOfBirth && {
+          dateOfBirthHash: await hashPassword(row.dateOfBirth),
+          hasDateOfBirth: true,
+        }),
+        role: ROLES.STUDENT,
+        passwordHash,
+        classes: [validatedClassId],
+        batch: normalizedBatch,
+      });
+      if (isSeat(user)) await recordUsage(1);
+      results.push({ row: index + 1, email, registrationNumber, id: String(user._id), status: 'created', ...(email && { temporaryPassword }) });
+    } catch (error) {
+      if (error.code === 11000) {
+        results.push({ row: index + 1, email, registrationNumber, status: 'error', message: 'Email or registration number already exists' });
+      } else {
+        results.push({ row: index + 1, email, registrationNumber, status: 'error', message: error.message });
+      }
+    }
+  }
+  return { results, created: results.filter((item) => item.status === 'created').length };
+}
+
 export async function updateUser(id, payload, actor) {
   const result = await transaction(async () => {
     const user = await User.findById(id);
@@ -148,13 +217,41 @@ export async function updateUser(id, payload, actor) {
     const wasSeat = isSeat(user);
     const previousRole = user.role;
     const nextRole = payload.role ?? previousRole;
+    if (nextRole !== ROLES.STUDENT && (!user.email || (previousRole === ROLES.STUDENT && !payload.password))) {
+      throw ApiError.badRequest('Email and password are required for staff accounts');
+    }
     assertNotSelfLockout(id, payload, actor);
     await assertSubjectsExist(nextRole, payload.subjects ?? []);
     if (nextRole === ROLES.TEACHER && payload.classes) {
       await assertClassesUsable(payload.classes, 'classes');
     }
 
-    const { password, batch: requestedBatch, classes: requestedClasses, ...rest } = payload;
+    const { password, dateOfBirth, registrationNumber, email, batch: requestedBatch, classes: requestedClasses, ...rest } = payload;
+    let effectiveRegistrationNumber = user.registrationNumber;
+    if (email !== undefined && email !== user.email) {
+      if (await User.exists({ email }).setOptions({ includeDeleted: true })) {
+        throw ApiError.conflict('An account with this email already exists', { code: 'EMAIL_TAKEN' });
+      }
+      user.email = email || undefined;
+    }
+    if (registrationNumber !== undefined) {
+      const normalized = normalizeRegistrationNumber(registrationNumber ?? '');
+      if (normalized && normalized !== user.registrationNumber && await User.exists({ registrationNumber: normalized }).setOptions({ includeDeleted: true })) {
+        throw ApiError.conflict('Registration number already exists in this organisation', { code: 'REGISTRATION_NUMBER_TAKEN' });
+      }
+      user.registrationNumber = normalized;
+      effectiveRegistrationNumber = normalized;
+      if (!normalized && user.hasDateOfBirth && dateOfBirth === undefined) {
+        throw ApiError.badRequest('Clear the date of birth before removing the registration number');
+      }
+    }
+    if (dateOfBirth !== undefined) {
+      if (dateOfBirth && !effectiveRegistrationNumber) {
+        throw ApiError.badRequest('Registration number is required with date of birth');
+      }
+      user.dateOfBirthHash = dateOfBirth ? await hashPassword(dateOfBirth) : undefined;
+      user.hasDateOfBirth = Boolean(dateOfBirth);
+    }
     if (
       nextRole === ROLES.STUDENT &&
       (requestedBatch !== undefined || requestedClasses || previousRole !== nextRole)
@@ -185,13 +282,19 @@ export async function updateUser(id, payload, actor) {
     if (previousRole === ROLES.STUDENT && nextRole !== previousRole)
       await reserveCustomBatches([user.batch]);
     Object.assign(user, rest);
+    if (password) user.passwordHash = await hashPassword(password);
 
     // Role changes must not leave stale scope behind.
     if (nextRole !== ROLES.TEACHER) {
       user.subjects = [];
     }
     if (![ROLES.TEACHER, ROLES.STUDENT].includes(nextRole)) user.classes = [];
-    if (nextRole !== ROLES.STUDENT) user.batch = undefined;
+    if (nextRole !== ROLES.STUDENT) {
+      user.batch = undefined;
+      user.registrationNumber = undefined;
+      user.dateOfBirthHash = undefined;
+      user.hasDateOfBirth = false;
+    }
     if (password) user.passwordHash = await hashPassword(password);
 
     await user.save();

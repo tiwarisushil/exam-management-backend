@@ -32,6 +32,7 @@
     "seed:demo": "node --env-file=.env src/scripts/seed-demo.js",
     "db:indexes": "node --env-file=.env src/scripts/sync-indexes.js",
     "db:migrate:subjects": "node --env-file=.env src/scripts/migrate-shared-subjects.js",
+    "db:migrate:student-direct-identity": "node --env-file=.env src/scripts/migrate-student-direct-identity.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write \"**/*.{js,json,md}\"",

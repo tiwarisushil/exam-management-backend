@@ -18,7 +18,6 @@ import {
 import { parsePublication } from '#modules/exams/paper-publication.middleware.js';
 import { parsePaperThumbnail } from '#modules/media/s3-storage.js';
 import {
-  applicationsOpenSchema,
   createExamSchema,
   idParamSchema,
   listExamsQuerySchema,
@@ -162,11 +161,4 @@ examRouter.get(
   requirePermissions(PERMISSIONS.RESULT_READ_ALL),
   validate({ params: idParamSchema }),
   controller.participation,
-);
-
-examRouter.patch(
-  '/:id/applications-open',
-  canAssign,
-  validate({ params: idParamSchema, body: applicationsOpenSchema }),
-  controller.setApplicationsOpen,
 );

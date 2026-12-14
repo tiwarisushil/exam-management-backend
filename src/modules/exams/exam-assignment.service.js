@@ -38,6 +38,7 @@ export async function getAssignments(id) {
   return {
     students,
     batches: batchNames.map((batch) => ({ batch, studentCount: batchCounts.get(batch) ?? 0 })),
+    excludedStudentIds: exam.excludedStudentIds.map(String),
     reachableStudents: await countReachableStudents(id, exam.excludedStudentIds),
   };
 }
@@ -86,7 +87,7 @@ export async function listAssignableBatches() {
  * Replaces who may sit the exam. Allowed on published exams too, so late
  * additions do not force a re-publish, but not once the window has closed.
  */
-export async function setAssignments(id, { studentIds, batches }, user) {
+export async function setAssignments(id, { studentIds, batches, excludedStudentIds }, user) {
   await transaction(async () => {
     const exam = await loadExam(id);
 
@@ -98,6 +99,9 @@ export async function setAssignments(id, { studentIds, batches }, user) {
 
     const uniqueStudents = [...new Set(studentIds.map(String))];
     const uniqueBatches = [...new Set(batches)];
+    const uniqueExcluded = excludedStudentIds === undefined
+      ? exam.excludedStudentIds.map(String)
+      : [...new Set(excludedStudentIds.map(String))];
 
     const students = await User.find({ _id: { $in: uniqueStudents } }).select('role status');
     const invalidStudents = uniqueStudents.filter((studentId) => {
@@ -115,10 +119,31 @@ export async function setAssignments(id, { studentIds, batches }, user) {
       });
     }
 
+    const previouslyExcluded = new Set(exam.excludedStudentIds.map(String));
+    const newExclusions = uniqueExcluded.filter((studentId) => !previouslyExcluded.has(studentId));
+    if (newExclusions.length) {
+      const eligibleCount = await User.countDocuments({
+        _id: { $in: newExclusions },
+        role: ROLES.STUDENT,
+        $or: [
+          { _id: { $in: uniqueStudents } },
+          ...(await studentGroupConditions(uniqueBatches)),
+        ],
+      });
+      if (eligibleCount !== newExclusions.length) {
+        throw ApiError.badRequest('Only students in the exam audience can be banned', {
+          code: 'STUDENT_OUTSIDE_AUDIENCE',
+        });
+      }
+    }
+
     await reserveCustomBatches(uniqueBatches);
 
     // Serialize assignment edits with publication, which saves the same exam.
-    await Exam.updateOne({ _id: id }, { $set: { updatedBy: user.id } });
+    await Exam.updateOne(
+      { _id: id },
+      { $set: { updatedBy: user.id, excludedStudentIds: uniqueExcluded } },
+    );
     await replaceAssignmentRows(id, uniqueStudents, uniqueBatches, user);
   });
 

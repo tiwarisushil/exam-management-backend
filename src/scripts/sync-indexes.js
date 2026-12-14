@@ -12,7 +12,6 @@ import '#modules/attempts/exam-attempt.model.js';
 import '#modules/batches/batch.model.js';
 import '#modules/boards/board.model.js';
 import '#modules/classes/class.model.js';
-import '#modules/exams/exam-application.model.js';
 import '#modules/exams/exam-assignment.model.js';
 import '#modules/exams/exam-snapshot.model.js';
 import '#modules/exams/exam.model.js';

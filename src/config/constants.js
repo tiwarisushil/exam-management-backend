@@ -48,13 +48,6 @@ export const ATTEMPT_SOURCE = Object.freeze({
   MOCK_EXAM: 'mock_exam',
 });
 
-/** Student applications to sit a scheduled exam that accepts sign-ups. */
-export const APPLICATION_STATUS = Object.freeze({
-  PENDING: 'pending',
-  APPROVED: 'approved',
-  REJECTED: 'rejected',
-});
-
 /**
  * How a paper's marks are decided. Exactly one applies to a paper:
  *  section  -> every question in a section earns that section's marks / negative marks

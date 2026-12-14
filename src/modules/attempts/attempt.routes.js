@@ -8,7 +8,6 @@ import { validate } from '#middlewares/validate.js';
 import * as controller from '#modules/attempts/attempt.controller.js';
 import { studentPerformanceQuery } from '#modules/reports/individual-performance.service.js';
 import {
-  applyBodySchema,
   examIdParamSchema,
   idParamSchema,
   integrityWarningSchema,
@@ -37,13 +36,6 @@ attemptRouter.get(
   '/results/mine',
   requireAnyPermission(PERMISSIONS.RESULT_READ_OWN, PERMISSIONS.RESULT_READ_ALL),
   controller.myResults,
-);
-
-attemptRouter.post(
-  '/applications/:examId',
-  canAttempt,
-  validate({ params: examIdParamSchema, body: applyBodySchema }),
-  controller.apply,
 );
 
 attemptRouter.post(

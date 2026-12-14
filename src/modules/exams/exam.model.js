@@ -47,6 +47,9 @@ const examQuestionSchema = new Schema(
 const examSchema = new Schema(
   {
     title: { type: String, required: true, trim: true, maxlength: 200 },
+    accessMode: { type: String, enum: ['platform', 'direct_link'], default: 'platform' },
+    directLinkTokenHash: { type: String, select: false },
+    directLinkTokenCiphertext: { type: String, select: false },
     excludedStudentIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     thumbnailUrl: { type: String, default: null },
     description: { type: String, trim: true, maxlength: 20000 },
@@ -85,16 +88,13 @@ const examSchema = new Schema(
     publishedAt: { type: Date },
     resultsPublishedAt: { type: Date },
 
-    /** When true, published exams appear in the student catalog for apply/enrol. */
-    applicationsOpen: { type: Boolean, default: false },
-
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   },
   baseSchemaOptions,
 );
 
-toJsonPlugin(examSchema);
+toJsonPlugin(examSchema, { hide: ['directLinkTokenHash', 'directLinkTokenCiphertext'] });
 examSchema.plugin(softDeletePlugin);
 
 examSchema.index({ organisationId: 1, status: 1, scheduleStart: 1 });
@@ -109,7 +109,6 @@ examSchema.pre('validate', function validateWindow(next) {
 examSchema.index({ organisationId: 1, subjectIds: 1 });
 examSchema.index({ organisationId: 1, classIds: 1 });
 examSchema.index({ organisationId: 1, scheduleStart: 1 });
-examSchema.index({ organisationId: 1, applicationsOpen: 1 });
 examSchema.index({ organisationId: 1, createdBy: 1 });
 
 export const Exam = tenantModel('Exam', examSchema);

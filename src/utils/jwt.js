@@ -23,6 +23,13 @@ export function verifyAccessToken(token) {
   return verify(token, auth.accessSecret);
 }
 
+export function signDirectExamToken(payload, expiresIn) {
+  return jwt.sign(payload, auth.accessSecret, {
+    expiresIn,
+    issuer: auth.issuer,
+  });
+}
+
 export function verifyRefreshToken(token) {
   return verify(token, auth.refreshSecret);
 }

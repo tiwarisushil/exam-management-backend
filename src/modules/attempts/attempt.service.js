@@ -22,7 +22,6 @@ import {
 import { AttemptAnswer } from '#modules/attempts/attempt-answer.model.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
 import { orderQuestionsBySection, shuffleCopy } from '#modules/attempts/shuffle.js';
-import * as applicationService from '#modules/exams/exam-application.service.js';
 import { studentAssignmentGroups } from '#modules/classes/student-placement.js';
 import { isExcludedFromPaper } from '#modules/exams/paper-audience.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
@@ -78,7 +77,7 @@ export async function listMine(user) {
 
   const [exams, mocks, attempts] = await Promise.all([
     examIds.length
-      ? Exam.find({ _id: { $in: examIds }, status: EXAM_STATUS.PUBLISHED, excludedStudentIds: { $ne: student._id } })
+      ? Exam.find({ _id: { $in: examIds }, status: EXAM_STATUS.PUBLISHED, accessMode: 'platform', excludedStudentIds: { $ne: student._id } })
           .select(
             'title thumbnailUrl scheduleStart scheduleEnd durationMinutes totalMarks description resultsPublishedAt',
           )
@@ -177,11 +176,8 @@ export async function listMine(user) {
 
 /** Open exams to apply for + published mocks to enrol in. */
 export async function listCatalog(user) {
-  const [exams, mocks] = await Promise.all([
-    user.role === ROLES.INDIVIDUAL ? [] : applicationService.listOpenExamsForStudent(user.id),
-    mockEnrolmentService.listAvailableMocksForStudent(user.id),
-  ]);
-  return { exams, mocks };
+  const mocks = await mockEnrolmentService.listAvailableMocksForStudent(user.id);
+  return { mocks };
 }
 
 export async function startAttempt(examId, user) {
@@ -191,6 +187,12 @@ export async function startAttempt(examId, user) {
   const exam = await Exam.findById(examId);
   if (!exam || exam.status !== EXAM_STATUS.PUBLISHED) {
     throw ApiError.notFound('Exam not found or not published');
+  }
+  if (
+    (exam.accessMode === 'direct_link' && user.directExamId !== String(exam._id)) ||
+    (exam.accessMode !== 'direct_link' && user.directExamId)
+  ) {
+    throw ApiError.notFound('Exam not found');
   }
 
   const now = new Date();
@@ -737,6 +739,9 @@ async function loadAttemptForStudent(attemptId, user) {
   if (String(attempt.studentId) !== String(user.id)) {
     throw ApiError.forbidden('This attempt belongs to another student');
   }
+  if (user.directExamId && String(attempt.examId) !== String(user.directExamId)) {
+    throw ApiError.forbidden('This direct session is scoped to a different exam');
+  }
 
   const paperFilter = { excludedStudentIds: attempt.studentId };
   const banned = attempt.mockExamId
@@ -757,6 +762,9 @@ async function loadAttemptReadable(attemptId, user) {
   if (!attempt) throw ApiError.notFound('Attempt not found');
 
   const isOwner = String(attempt.studentId) === String(user.id);
+  if (user.directExamId && String(attempt.examId) !== String(user.directExamId)) {
+    throw ApiError.forbidden('This direct session is scoped to a different exam');
+  }
   const canReadAll = roleHasPermission(user.role, PERMISSIONS.RESULT_READ_ALL);
   if (!isOwner && !canReadAll) {
     throw ApiError.forbidden('You cannot view this attempt');

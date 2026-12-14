@@ -16,6 +16,8 @@ const settingsShape = {
   allowReview: z.boolean(),
 };
 
+const marksValue = z.number().min(0).max(100);
+
 const windowRefinement = [
   (value) => !value.scheduleStart || !value.scheduleEnd || value.scheduleEnd > value.scheduleStart,
   { path: ['scheduleEnd'], message: 'End must be after the start' },
@@ -24,6 +26,7 @@ const windowRefinement = [
 export const createExamSchema = z
   .object({
     title: z.string().trim().min(3).max(200),
+    accessMode: z.enum(['platform', 'direct_link']).default('platform'),
     description: examInstructionsSchema.optional(),
     subjectIds: z.array(objectIdSchema).min(1, 'Pick at least one subject').max(20),
     subjectQuestionTargets: subjectQuestionTargetsInput,
@@ -34,12 +37,22 @@ export const createExamSchema = z
     scheduleEnd: z.coerce.date(),
     durationMinutes: z.number().int().min(1).max(600),
     settings: z.object(settingsShape).partial().default({}),
+    markingScheme: z.enum([MARKING_SCHEMES.PAPER, MARKING_SCHEMES.SECTION]).optional(),
+    marksPerQuestion: marksValue.optional(),
+    negativeMarksPerQuestion: marksValue.optional(),
+    sections: z.array(z.object({
+      title: z.string().trim().min(1).max(120),
+      marksPerQuestion: marksValue.optional(),
+      negativeMarksPerQuestion: marksValue.optional(),
+      questions: z.array(z.never()).max(0).default([]),
+    })).min(1).max(20).optional(),
   })
   .refine(...windowRefinement);
 
 export const updateExamSchema = z
   .object({
     title: z.string().trim().min(3).max(200),
+    accessMode: z.enum(['platform', 'direct_link']),
     description: examInstructionsSchema,
     subjectIds: z.array(objectIdSchema).min(1).max(20),
     subjectQuestionTargets: subjectQuestionTargetsInput,
@@ -54,8 +67,6 @@ export const updateExamSchema = z
   .partial()
   .refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update')
   .refine(...windowRefinement);
-
-const marksValue = z.number().min(0).max(100);
 
 /**
  * The paper: ordered sections, each with ordered questions. Which marks fields
@@ -94,6 +105,7 @@ export const setExamPaperSchema = z.object({
 export const setExamAssignmentsSchema = z.object({
   studentIds: z.array(objectIdSchema).max(20_000).default([]),
   batches: z.array(z.string().trim().min(1).max(50)).max(200).default([]),
+  excludedStudentIds: z.array(objectIdSchema).max(20_000).optional(),
 });
 
 export const listExamsQuerySchema = withDateRange(
@@ -107,7 +119,3 @@ export const listExamsQuerySchema = withDateRange(
   }),
   DATE_FIELDS.exams,
 );
-
-export const applicationsOpenSchema = z.object({
-  applicationsOpen: z.boolean(),
-});

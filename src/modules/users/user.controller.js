@@ -19,6 +19,10 @@ export const create = asyncHandler(async (req, res) =>
   sendCreated(res, await userService.createUser(req.body)),
 );
 
+export const bulkCreateStudents = asyncHandler(async (req, res) =>
+  sendCreated(res, await userService.bulkCreateStudents(req.body)),
+);
+
 export const update = asyncHandler(async (req, res) =>
   sendSuccess(res, await userService.updateUser(req.params.id, req.body, req.user)),
 );

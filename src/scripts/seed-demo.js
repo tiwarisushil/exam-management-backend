@@ -5,7 +5,7 @@ import { recordUsage } from '#modules/organisations/billing.js';
 import crypto from 'node:crypto';
 import process from 'node:process';
 
-import { EXAM_STATUS, MARKING_SCHEMES, QUESTION_TYPES, ROLES } from '#config/constants.js';
+import { MARKING_SCHEMES, QUESTION_TYPES, ROLES } from '#config/constants.js';
 import { config, env } from '#config/index.js';
 import { closeInfrastructure, initInfrastructure } from '#loaders/index.js';
 import { Board } from '#modules/boards/board.model.js';
@@ -450,14 +450,8 @@ async function seedExams({ classes, subjects }, users, questions, admin) {
     );
     await assignmentService.setAssignments(exam.id, { studentIds: [], batches: ['12-Sci'] }, admin);
     await publishService.publishExam(exam.id, admin);
-    await Exam.findByIdAndUpdate(exam.id, { applicationsOpen: true });
     tally('exams', true);
   }
-
-  await Exam.updateOne(
-    { title: published, status: EXAM_STATUS.PUBLISHED },
-    { $set: { applicationsOpen: true } },
-  );
 
   const draft = 'Mathematics & Science Quiz (Class 10, CBSE)';
   if (await Exam.exists({ title: draft })) {
@@ -547,7 +541,6 @@ async function seedExams({ classes, subjects }, users, questions, admin) {
     );
     await assignmentService.setAssignments(exam.id, { studentIds: [], batches: ['10-A'] }, admin);
     await publishService.publishExam(exam.id, admin);
-    await Exam.findByIdAndUpdate(exam.id, { applicationsOpen: true });
     tally('exams', true);
   }
 
@@ -595,7 +588,6 @@ async function seedExams({ classes, subjects }, users, questions, admin) {
       admin,
     );
     await publishService.publishExam(exam.id, admin);
-    await Exam.findByIdAndUpdate(exam.id, { applicationsOpen: true });
     tally('exams', true);
   }
 

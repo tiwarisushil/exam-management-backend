@@ -7,6 +7,7 @@ import { validate } from '#middlewares/validate.js';
 import * as controller from '#modules/users/user.controller.js';
 import {
   attemptHistoryQuerySchema,
+  bulkCreateStudentsSchema,
   createUserSchema,
   idParamSchema,
   listUsersQuerySchema,
@@ -21,6 +22,12 @@ userRouter
   .route('/')
   .get(validate({ query: listUsersQuerySchema }), controller.list)
   .post(validate({ body: createUserSchema }), controller.create);
+
+userRouter.post(
+  '/bulk-students',
+  validate({ body: bulkCreateStudentsSchema }),
+  controller.bulkCreateStudents,
+);
 
 userRouter
   .route('/:id')

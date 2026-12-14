@@ -24,6 +24,7 @@ import {
 } from '#modules/exams/paper-questions.service.js';
 import { ApiError } from '#utils/api-error.js';
 import { createLogger } from '#utils/logger.js';
+import { newDirectLinkToken } from '#modules/exams/direct-link.js';
 
 const log = createLogger('exams');
 
@@ -115,6 +116,7 @@ export async function publishExam(id, user, thumbnail, audience) {
     .select('version');
   const version = Math.max(exam.snapshotVersion, latest?.version ?? 0) + 1;
   const totalMarks = paper.reduce((sum, entry) => sum + entry.marks, 0);
+  const directLink = exam.accessMode === 'direct_link' ? newDirectLinkToken() : null;
 
   await ExamSnapshot.create({
     examId: exam._id,
@@ -150,13 +152,16 @@ export async function publishExam(id, user, thumbnail, audience) {
       await reserveCustomBatches(groups.codes);
       await replaceAssignmentRows(id, [], groups.codes, user);
       current.excludedStudentIds = groups.excludedStudentIds;
-      current.applicationsOpen = false;
     }
     if (!current.firstPublishedAt) {
       await recordUsage(0, 1);
       current.firstPublishedAt = new Date();
     }
     current.status = EXAM_STATUS.PUBLISHED;
+    if (directLink) {
+      current.directLinkTokenHash = directLink.hash;
+      current.directLinkTokenCiphertext = directLink.ciphertext;
+    }
     if (thumbnailUrl) current.thumbnailUrl = thumbnailUrl;
     current.snapshotVersion = version;
     current.totalMarks = totalMarks;
@@ -192,6 +197,8 @@ export async function unpublishExam(id, user) {
   }
 
   exam.status = EXAM_STATUS.DRAFT;
+  exam.directLinkTokenHash = undefined;
+  exam.directLinkTokenCiphertext = undefined;
   exam.updatedBy = user.id;
   await exam.save();
 

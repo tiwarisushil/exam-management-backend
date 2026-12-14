@@ -1,5 +1,4 @@
 import { pipeline } from 'node:stream/promises';
-import * as applicationService from '#modules/exams/exam-application.service.js';
 import * as assignmentService from '#modules/exams/exam-assignment.service.js';
 import * as detailService from '#modules/exams/exam-detail.service.js';
 import * as publishService from '#modules/exams/exam-publish.service.js';
@@ -99,15 +98,4 @@ export const itemAnalysis = asyncHandler(async (req, res) =>
 
 export const participation = asyncHandler(async (req, res) =>
   sendSuccess(res, await reportService.listExamParticipation(req.params.id)),
-);
-
-export const setApplicationsOpen = asyncHandler(async (req, res) =>
-  sendSuccess(
-    res,
-    await applicationService.setApplicationsOpen(
-      req.params.id,
-      req.body.applicationsOpen,
-      req.user,
-    ),
-  ),
 );

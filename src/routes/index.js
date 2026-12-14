@@ -12,6 +12,7 @@ import { authenticate } from '#middlewares/authenticate.js';
 import { contentLimiter } from '#middlewares/rate-limiter.js';
 import { adminRouter } from '#modules/admin/admin.routes.js';
 import { attemptRouter } from '#modules/attempts/attempt.routes.js';
+import { directAttemptRouter, directExamRouter } from '#modules/attempts/direct-exam.routes.js';
 import { authRouter } from '#modules/auth/auth.routes.js';
 import { batchRouter } from '#modules/batches/batch.routes.js';
 import { boardRouter } from '#modules/boards/board.routes.js';
@@ -83,3 +84,5 @@ tenant.use('/media', ...content, mediaRouter);
 tenant.use('/admin', ...content, adminRouter);
 
 tenant.use('/attempts', attemptRouter);
+tenant.use('/direct-exams', directExamRouter);
+tenant.use('/direct-attempts', directAttemptRouter);

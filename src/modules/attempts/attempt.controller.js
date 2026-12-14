@@ -1,5 +1,4 @@
 import * as attemptService from '#modules/attempts/attempt.service.js';
-import * as applicationService from '#modules/exams/exam-application.service.js';
 import * as mockEnrolmentService from '#modules/mock-exams/mock-exam-enrolment.service.js';
 import { getStudentPerformance } from '#modules/reports/individual-performance.service.js';
 import * as reportService from '#modules/reports/report.service.js';
@@ -12,10 +11,6 @@ export const mine = asyncHandler(async (req, res) =>
 
 export const catalog = asyncHandler(async (req, res) =>
   sendSuccess(res, await attemptService.listCatalog(req.user)),
-);
-
-export const apply = asyncHandler(async (req, res) =>
-  sendCreated(res, await applicationService.applyToExam(req.params.examId, req.user)),
 );
 
 export const enrolMock = asyncHandler(async (req, res) =>

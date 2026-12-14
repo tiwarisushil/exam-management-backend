@@ -90,11 +90,20 @@ export async function createExam(payload, user) {
     ...payload,
     boardIds,
     boardId: null,
-    // Start every paper with one empty section so the builder has somewhere to add questions.
-    markingScheme: MARKING_SCHEMES.PAPER,
-    marksPerQuestion: 1,
-    negativeMarksPerQuestion: 0,
-    sections: [{ title: 'Section A', marksPerQuestion: 1, negativeMarksPerQuestion: 0 }],
+    // Keep marking rules selected during creation; start with empty sections for the builder.
+    markingScheme: payload.markingScheme ?? MARKING_SCHEMES.PAPER,
+    marksPerQuestion: payload.markingScheme === MARKING_SCHEMES.PAPER
+      ? payload.marksPerQuestion ?? 1
+      : undefined,
+    negativeMarksPerQuestion: payload.markingScheme === MARKING_SCHEMES.PAPER
+      ? payload.negativeMarksPerQuestion ?? 0
+      : undefined,
+    sections: (payload.sections?.length ? payload.sections : [{ title: 'Section A' }]).map((section) => ({
+      title: section.title,
+      marksPerQuestion: section.marksPerQuestion ?? 1,
+      negativeMarksPerQuestion: section.negativeMarksPerQuestion ?? 0,
+      questions: [],
+    })),
     createdBy: user.id,
     updatedBy: user.id,
   });
@@ -132,6 +141,7 @@ export async function updateExam(id, payload, user) {
 
   const { settings, ...rest } = payload;
   Object.assign(exam, rest);
+  if (payload.accessMode !== undefined) exam.accessMode = payload.accessMode;
   if (settings) exam.settings = { ...exam.settings.toObject(), ...settings };
 
   assertDurationFits(exam);

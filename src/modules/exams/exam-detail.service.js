@@ -6,12 +6,14 @@ import { countReachableStudents } from '#modules/exams/exam-assignment.service.j
 import { paperQuestions } from '#modules/exams/exam-rules.js';
 import { resolveMarks, totalMarksOf } from '#modules/exams/marking.js';
 import { ApiError } from '#utils/api-error.js';
+import { decryptDirectLinkToken } from '#modules/exams/direct-link.js';
 
 /** The full exam as the builder screens show it: paper by section, totals and the publish checklist. */
 
 /** Full exam with the paper expanded by section, for the builder screens. */
 export async function getExam(id, { paperExport = false } = {}) {
   const exam = await Exam.findById(id)
+    .select('+directLinkTokenHash +directLinkTokenCiphertext')
     .populate('subjectIds', 'code name isActive')
     .populate('boardId', 'code name isActive')
     .populate('boardIds', 'code name isActive')
@@ -67,6 +69,11 @@ async function toExamDetail(exam) {
 
   return {
     ...rest,
+    ...(exam.accessMode === 'direct_link' &&
+    exam.scheduleEnd > new Date() &&
+    exam.directLinkTokenCiphertext
+      ? { directLinkToken: decryptDirectLinkToken(exam.directLinkTokenCiphertext) }
+      : {}),
     questionCount: exam.questions.length,
     sections,
     paperSummary: summarizePaper(sections),
@@ -133,9 +140,8 @@ export async function getPublishReadiness(exam, paper, { groupAudience = false }
     },
     {
       code: 'HAS_STUDENTS',
-      label: 'Students are assigned, or self-enrolment is open',
-      // Assignment is optional: batch/class papers assign students; open papers use self-enrol.
-      passed: groupAudience || reachable > 0 || Boolean(exam.applicationsOpen),
+      label: 'At least one student is assigned',
+      passed: groupAudience || reachable > 0,
     },
     {
       code: 'STARTS_IN_FUTURE',

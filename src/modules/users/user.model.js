@@ -11,10 +11,12 @@ const userSchema = new Schema(
   {
     email: {
       type: String,
-      required: true,
       lowercase: true,
       trim: true,
     },
+    registrationNumber: { type: String, trim: true, uppercase: true, maxlength: 40 },
+    dateOfBirthHash: { type: String, select: false },
+    hasDateOfBirth: { type: Boolean, default: false },
     fullName: { type: String, required: true, trim: true, maxlength: 120 },
     passwordHash: {
       type: String,
@@ -52,7 +54,7 @@ const userSchema = new Schema(
   baseSchemaOptions,
 );
 
-toJsonPlugin(userSchema, { hide: ['passwordHash', 'googleSubject'] });
+toJsonPlugin(userSchema, { hide: ['passwordHash', 'googleSubject', 'dateOfBirthHash'] });
 userSchema.get('toJSON').schemaFieldsOnly = true;
 userSchema.plugin(softDeletePlugin);
 
@@ -71,7 +73,14 @@ userSchema.methods.toClaims = function toClaims(sessionId) {
   };
 };
 
-userSchema.index({ organisationId: 1, email: 1 }, { unique: true });
+userSchema.index(
+  { organisationId: 1, email: 1 },
+  { unique: true, name: 'org_email_unique_partial', partialFilterExpression: { email: { $type: 'string' } } },
+);
+userSchema.index(
+  { organisationId: 1, registrationNumber: 1 },
+  { unique: true, name: 'org_registration_number_unique', partialFilterExpression: { registrationNumber: { $type: 'string' } } },
+);
 userSchema.index(
   { organisationId: 1, googleSubject: 1 },
   { unique: true, partialFilterExpression: { googleSubject: { $type: 'string' } } },
