@@ -1,5 +1,6 @@
 import { ROLES } from '#config/constants.js';
 import { revokeAllSessions } from '#modules/auth/refresh-session.store.js';
+import { savePaperThumbnail } from '#modules/media/s3-storage.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { organisationId } from '#modules/organisations/context.js';
@@ -40,14 +41,20 @@ export async function getSubject(id) {
   return { ...subject.toJSON(), shared: !subject.organisationId.equals(organisationId()) };
 }
 
-export async function createSubject(payload) {
+export async function createSubject(payload, thumbnail) {
+  async function insert(extra = {}) {
+    const subject = new Subject({ ...payload, nameKey: subjectNameKey(payload.name), ...extra });
+    if (thumbnail) subject.thumbnailUrl = await savePaperThumbnail(thumbnail, subject.id);
+    return (await subject.save()).toJSON();
+  }
+
   if (inPlatformScope()) {
     if (await findCatalogMatch(payload)) {
       throw ApiError.conflict('A catalog subject already uses this code or name', {
         code: 'DUPLICATE_KEY',
       });
     }
-    return (await Subject.create({ ...payload, nameKey: subjectNameKey(payload.name) })).toJSON();
+    return insert();
   }
 
   const orgId = organisationId();
@@ -55,13 +62,7 @@ export async function createSubject(payload) {
     const existing = await findCatalogMatch(payload);
     if (existing) return attachOrganisation(existing.id, orgId);
     try {
-      return (
-        await Subject.create({
-          ...payload,
-          nameKey: subjectNameKey(payload.name),
-          organisationIds: [orgId],
-        })
-      ).toJSON();
+      return await insert({ organisationIds: [orgId] });
     } catch (error) {
       if (error.code !== 11000) throw error;
       const match = await findCatalogMatch(payload);
@@ -116,8 +117,8 @@ async function attachOrganisation(id, orgId) {
   return subject.toJSON();
 }
 
-export async function updateSubject(id, payload) {
-  if (!inPlatformScope()) {
+export async function updateSubject(id, payload, thumbnail) {
+  if (thumbnail || !inPlatformScope()) {
     const current = await Subject.findById(id).select('organisationId');
     if (!current) throw ApiError.notFound('Subject not found');
     if (!current.organisationId.equals(organisationId())) {
@@ -137,6 +138,7 @@ export async function updateSubject(id, payload) {
   ) {
     throw ApiError.conflict('A catalog subject already uses this name', { code: 'DUPLICATE_KEY' });
   }
+  if (thumbnail) changes.thumbnailUrl = await savePaperThumbnail(thumbnail, id);
   const subject = await Subject.findByIdAndUpdate(
     id,
     { $set: changes },

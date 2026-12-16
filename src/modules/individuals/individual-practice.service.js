@@ -1,7 +1,9 @@
 import { Types } from 'mongoose';
 import { z } from 'zod';
 
-import { EXAM_STATUS } from '#config/constants.js';
+import { ATTEMPT_STATUS, EXAM_STATUS, MARKING_SCHEMES, ROLES } from '#config/constants.js';
+import { Board } from '#modules/boards/board.model.js';
+import { SchoolClass } from '#modules/classes/class.model.js';
 import {
   loadQuestionSubjectSnapshots,
   PAPER_QUESTION_FIELDS,
@@ -11,10 +13,16 @@ import { validatePracticeTopics } from '#modules/individuals/individual-curricul
 import { MockExamEnrolment } from '#modules/mock-exams/mock-exam-enrolment.model.js';
 import { buildMockSnapshot } from '#modules/mock-exams/mock-exam-publish.service.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
+import { studyMaterialSchema } from './study-material.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
-import { ATTEMPT_STATUS } from '#config/constants.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
+import { withPlatformScope } from '#modules/organisations/platform-scope.js';
 import { PlatformQuestion } from '#modules/questions/question.model.js';
+import {
+  enqueueQuestionGeneration,
+  getGenerationAvailability,
+  getQuestionGeneration,
+} from '#modules/questions/question-generation.service.js';
 import { ApiError } from '#utils/api-error.js';
 import { transaction } from '#utils/transaction.js';
 import { objectIdSchema } from '#utils/validators.js';
@@ -38,6 +46,110 @@ export const practiceSchema = z.object({
     ),
   durationMinutes: z.number().int().min(1).max(600),
 });
+
+export const aiPracticeSchema = z
+  .object({
+    material: studyMaterialSchema.optional(),
+    count: z.number().int().min(1).max(50).optional(),
+    requestId: z.string().uuid(),
+    title: z.string().trim().min(3).max(200).optional(),
+    topicIds: z.array(objectIdSchema).min(1).max(100).optional(),
+    subjectQuestionTargets: z
+      .array(
+        z.object({
+          subjectId: objectIdSchema,
+          count: z.number().int().min(1).max(50),
+        }),
+      )
+      .min(1)
+      .max(20)
+      .optional(),
+    classId: objectIdSchema,
+    boardId: objectIdSchema,
+    difficulty: z.enum(['easy', 'medium', 'hard']),
+    durationMinutes: z.number().int().min(1).max(600),
+  })
+  .refine(
+    (value) =>
+      value.material
+        ? Boolean(value.count || value.subjectQuestionTargets)
+        : Boolean(value.topicIds && value.subjectQuestionTargets),
+    'Provide a question count for study material or select topics and subject counts',
+  );
+
+export async function generateAiPractice(input, user) {
+  return withPlatformScope(async () => {
+    const selectedTopics = input.material
+      ? []
+      : await validatePracticeTopics([...new Set(input.topicIds)].sort());
+    const subjectIds = [
+      ...new Set(selectedTopics.map(({ subjectId }) => String(subjectId))),
+    ].sort();
+    const targets = (input.subjectQuestionTargets ?? [])
+      .slice()
+      .sort((a, b) => a.subjectId.localeCompare(b.subjectId));
+    if (!input.material) assertSubjectQuestionTargets(subjectIds, targets);
+
+    const questionCount =
+      (input.material && input.count) || targets.reduce((total, target) => total + target.count, 0);
+    if (questionCount > 50) {
+      throw ApiError.badRequest('AI mock papers can contain up to 50 questions', {
+        code: 'AI_MOCK_QUESTION_LIMIT',
+      });
+    }
+
+    const [schoolClass, board] = await Promise.all([
+      SchoolClass.findOne({ _id: input.classId, isActive: true }).select('_id').lean(),
+      Board.findOne({ _id: input.boardId, isActive: true }).select('_id').lean(),
+    ]);
+    if (!schoolClass || !board) {
+      throw ApiError.badRequest('Choose an active platform class and board');
+    }
+
+    const subjectTopics = subjectIds.map((subjectId) => ({
+      subjectId,
+      topicIds: selectedTopics
+        .filter((topic) => String(topic.subjectId) === subjectId)
+        .map(({ _id }) => String(_id)),
+    }));
+    const difficultyLabel = input.difficulty[0].toUpperCase() + input.difficulty.slice(1);
+
+    return enqueueQuestionGeneration(
+      {
+        individualPractice: true,
+        ...(input.material && { material: input.material, autoCount: questionCount }),
+        requestId: input.requestId,
+        classId: input.classId,
+        boardId: input.boardId,
+        difficulty: input.difficulty,
+        subjectTopics,
+        mockExam: {
+          title: input.title ?? `AI Practice Mock · ${difficultyLabel}`,
+          subjectIds,
+          subjectQuestionTargets: input.material ? [] : targets,
+          boardIds: [input.boardId],
+          classIds: [input.classId],
+          durationMinutes: input.durationMinutes,
+          initialPaper: {
+            markingScheme: MARKING_SCHEMES.PAPER,
+            marksPerQuestion: 1,
+            negativeMarksPerQuestion: 0,
+            sections: [{ title: 'AI Practice' }],
+          },
+        },
+      },
+      { ...user, role: ROLES.INDIVIDUAL },
+    );
+  });
+}
+
+export function individualAiPracticeStatus() {
+  return getGenerationAvailability();
+}
+
+export function getIndividualAiPracticeJob(requestId, user) {
+  return withPlatformScope(() => getQuestionGeneration(requestId, user));
+}
 
 export async function previewPractice(id, ownerId) {
   const mock = await MockExam.findOne({ _id: id, ownerId, status: EXAM_STATUS.PUBLISHED })
@@ -67,7 +179,12 @@ export async function previewPractice(id, ownerId) {
   };
 }
 
-export async function generatePractice(
+/** Individual practice papers are composed from the shared platform question bank. */
+export async function generatePractice(input, ownerId) {
+  return withPlatformScope(() => generateGlobalPractice(input, ownerId));
+}
+
+async function generateGlobalPractice(
   { requestId, topicIds, difficulty, count, durationMinutes, subjectQuestionTargets },
   ownerId,
 ) {

@@ -7,8 +7,13 @@ import {
 } from '#docs/components/responses.js';
 import { jsonBody, pathParams, queryParams } from '#docs/zod-openapi.js';
 import {
+  generateQuestionsSchema,
+  generationParamsSchema,
+} from '#modules/questions/question-generation.validation.js';
+import {
   createQuestionSchema,
   idParamSchema,
+  listCombinedQuestionsQuerySchema,
   listQuestionsQuerySchema,
   questionStatsQuerySchema,
   updateQuestionSchema,
@@ -29,6 +34,139 @@ const ANSWER_NOTE = [
 ].join(' ');
 
 export const questionPaths = {
+  '/questions/library': {
+    get: {
+      tags: [TAG],
+      summary: 'List organisation and active Global questions together',
+      description:
+        'Organisation questions follow the caller’s subject permissions. Global questions are read-only. Only-mine and deactivated filters apply to organisation questions.',
+      parameters: queryParams(listCombinedQuestionsQuerySchema, {
+        localSubjectIds: 'Comma-separated organisation subject IDs for a paper.',
+        localClassIds: 'Comma-separated organisation class IDs for a paper.',
+        globalBoardIds:
+          'Comma-separated matching Global board IDs, or `none` when the paper’s boards have no Global match.',
+      }),
+      responses: {
+        200: listResponse('A single paginated list without answer keys.', {
+          allOf: [
+            ref('Question'),
+            {
+              type: 'object',
+              properties: {
+                source: {
+                  type: 'string',
+                  enum: ['global'],
+                  description: 'Present on Global questions.',
+                },
+              },
+            },
+          ],
+        }),
+        ...commonErrors,
+      },
+    },
+  },
+  '/questions/generation/status': {
+    get: {
+      tags: [TAG],
+      summary: 'Check AI question generation availability',
+      responses: {
+        200: successResponse(
+          'Available modes, request limits and organisation quota when applicable.',
+          {
+            type: 'object',
+            required: ['enabled', 'diagramEnabled', 'maxTextQuestions', 'maxDiagramQuestions'],
+            properties: {
+              enabled: { type: 'boolean' },
+              diagramEnabled: { type: 'boolean' },
+              maxTextQuestions: { type: 'integer' },
+              maxDiagramQuestions: { type: 'integer' },
+              quota: {
+                type: 'object',
+                properties: {
+                  limit: { type: 'integer', nullable: true },
+                  used: { type: 'integer' },
+                  reserved: { type: 'integer' },
+                  remaining: { type: 'integer', nullable: true },
+                  resetsAt: { type: 'string', format: 'date-time' },
+                },
+              },
+            },
+          },
+        ),
+        ...commonErrors,
+      },
+    },
+  },
+  '/questions/generate': {
+    post: {
+      tags: [TAG],
+      summary: 'Generate questions and save them to the question bank',
+      description:
+        'Requires question write permission. Requests over the monthly organisation quota return 409 before generation. Reuse the same requestId and payload when retrying a submission.',
+      requestBody: jsonBody(generateQuestionsSchema),
+      responses: {
+        202: successResponse('The generation request was accepted.', {
+          type: 'object',
+          required: ['jobId'],
+          properties: { jobId: { type: 'string', format: 'uuid' } },
+        }),
+        ...commonErrors,
+        400: { $ref: '#/components/responses/BadRequest' },
+        409: { $ref: '#/components/responses/Conflict' },
+        503: { $ref: '#/components/responses/ServiceUnavailable' },
+      },
+    },
+  },
+  '/questions/generate/{jobId}': {
+    get: {
+      tags: [TAG],
+      summary: 'Read the progress of your question generation request',
+      parameters: pathParams(generationParamsSchema, { jobId: 'ID from the generation request.' }),
+      responses: {
+        200: successResponse('Generation progress and the IDs of saved questions when complete.', {
+          type: 'object',
+          required: ['jobId', 'status'],
+          properties: {
+            jobId: { type: 'string', format: 'uuid' },
+            status: { type: 'string', enum: ['queued', 'generating', 'completed', 'failed'] },
+            stage: {
+              type: 'string',
+              enum: [
+                'preparing',
+                'retrying',
+                'analysis',
+                'text',
+                'composition',
+                'diagrams',
+                'fallback',
+                'saving',
+              ],
+            },
+            progress: {
+              type: 'object',
+              properties: {
+                questionTotal: { type: 'integer' },
+                questionsWritten: { type: 'integer' },
+                diagramTotal: { type: 'integer' },
+                diagramsDone: { type: 'integer' },
+              },
+            },
+            diagramCount: { type: 'integer' },
+            textFallbackCount: { type: 'integer' },
+            questionIds: { type: 'array', items: { type: 'string' } },
+            mockExamId: {
+              type: 'string',
+              description: 'Draft created by a Super Admin generation request.',
+            },
+            message: { type: 'string' },
+          },
+        }),
+        ...commonErrors,
+        ...notFound,
+      },
+    },
+  },
   '/questions': {
     get: {
       tags: [TAG],
@@ -44,6 +182,7 @@ export const questionPaths = {
         tag: 'Filter by a single tag, matched case-insensitively.',
         isActive: 'Include only active or only deactivated questions.',
         onlyMine: 'Restrict to questions authored by the caller.',
+        aiGenerated: 'Filter by whether the question was generated by AI.',
         hasImages: 'Only questions with (true) or without (false) any image.',
         search: 'Free-text match on the question stem.',
       }),

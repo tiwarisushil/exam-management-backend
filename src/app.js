@@ -33,7 +33,11 @@ export function createApp() {
     }),
   );
   app.use(compression());
-  app.use(express.json({ limit: config.server.bodyLimit }));
+  const json = express.json({ limit: config.server.bodyLimit });
+  const mockPath = config.server.apiPrefix + '/individual/practice/ai-mock';
+  app.use((req, res, next) =>
+    req.method === 'POST' && req.path === mockPath ? next() : json(req, res, next),
+  );
   app.use(express.urlencoded({ extended: false, limit: config.server.bodyLimit }));
   app.use(cookieParser());
 

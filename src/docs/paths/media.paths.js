@@ -65,7 +65,7 @@ export const mediaPaths = {
   },
 };
 
-function mediaRedirect(summary, parameters) {
+function publicMedia(summary, parameters, responses) {
   return {
     get: {
       tags: [TAG],
@@ -77,21 +77,37 @@ function mediaRedirect(summary, parameters) {
         required: true,
         schema: { type: 'string' },
       })),
-      responses: {
-        302: {
-          description: 'Redirect to the signed S3 URL, valid for five minutes.',
-          headers: { Location: { schema: { type: 'string', format: 'uri' } } },
-        },
-        404: { description: 'Unrecognized media path.' },
-      },
+      responses,
     },
   };
 }
 
 export const publicMediaPaths = {
-  '/media/files/{organisation}/{folder}/{fileName}': mediaRedirect(
+  '/media/files/{organisation}/{folder}/{fileName}': publicMedia(
     'Read an uploaded question image',
     ['organisation', 'folder', 'fileName'],
+    {
+      200: {
+        description: 'Question image bytes.',
+        content: { 'image/*': { schema: { type: 'string', format: 'binary' } } },
+      },
+      404: { description: 'Question image or media path not found.' },
+    },
   ),
-  '/media/logos/{owner}/{fileName}': mediaRedirect('Read an uploaded logo', ['owner', 'fileName']),
+  ...Object.fromEntries(
+    ['logos', 'thumbnails'].map((folder) => [
+      `/media/${folder}/{owner}/{fileName}`,
+      publicMedia(
+        folder === 'logos' ? 'Read an uploaded logo' : 'Read a paper thumbnail',
+        ['owner', 'fileName'],
+        {
+          302: {
+            description: 'Redirect to the signed S3 URL, valid for five minutes.',
+            headers: { Location: { schema: { type: 'string', format: 'uri' } } },
+          },
+          404: { description: 'Unrecognized media path.' },
+        },
+      ),
+    ]),
+  ),
 };

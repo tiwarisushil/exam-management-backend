@@ -14,6 +14,10 @@ export const config = Object.freeze({
   }),
 
   media: buildMediaConfig(),
+  openai: Object.freeze({
+    apiKey: env.OPENAI_API_KEY,
+    imageModel: env.OPENAI_IMAGE_MODEL,
+  }),
 
   docs: Object.freeze({
     enabled: env.DOCS_ENABLED ?? env.NODE_ENV !== 'production',
@@ -72,6 +76,7 @@ export const config = Object.freeze({
     windowMs: env.RATE_LIMIT_WINDOW_MS,
     auth: env.RATE_LIMIT_AUTH_MAX,
     content: env.RATE_LIMIT_CONTENT_MAX,
+    questionGeneration: env.RATE_LIMIT_QUESTION_GENERATION_MAX,
     runtime: env.RATE_LIMIT_RUNTIME_MAX,
   }),
 });

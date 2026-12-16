@@ -79,6 +79,13 @@ describe('openapi document', () => {
     assert.deepEqual(documentedOperations(), registeredOperations());
   });
 
+  it('documents the generation routes for both question banks', () => {
+    const generation = (operation) => /\/questions\/(generate|generation)\b/.test(operation);
+    const operations = documentedOperations().filter(generation);
+    assert.equal(operations.length, 6);
+    assert.deepEqual(operations, registeredOperations().filter(generation));
+  });
+
   it('gives every operation a tag, a summary and a success response', () => {
     for (const [path, item] of Object.entries(document.paths)) {
       for (const [method, operation] of Object.entries(item)) {
@@ -93,7 +100,7 @@ describe('openapi document', () => {
         }
 
         const codes = Object.keys(operation.responses ?? {});
-        if (path.startsWith('/media/files/') || path.startsWith('/media/logos/')) {
+        if (path.startsWith('/media/logos/') || path.startsWith('/media/thumbnails/')) {
           assert.deepEqual(operation.security, []);
           assert.ok(operation.responses[302]?.headers.Location);
           continue;

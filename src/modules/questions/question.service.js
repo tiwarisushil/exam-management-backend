@@ -1,3 +1,4 @@
+import { validatedPath } from './curriculum.js';
 import { DATE_FIELDS, dateMatch } from '#utils/date-range.js';
 import { PERMISSIONS, roleHasPermission } from '#config/permissions.js';
 import { assertSubjectScope } from '#middlewares/authorize.js';
@@ -5,7 +6,12 @@ import { assertBoardsUsable } from '#modules/boards/board.service.js';
 import { assertClassScope } from '#modules/classes/class.service.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
-import { inPlatformScope } from '#modules/organisations/platform-scope.js';
+import { organisationId } from '#modules/organisations/context.js';
+import {
+  inPlatformScope,
+  PLATFORM_LEARNER_SCOPE,
+  withPlatformScope,
+} from '#modules/organisations/platform-scope.js';
 import { assertMediaReferences } from '#modules/media/media.service.js';
 import {
   assertContent,
@@ -15,7 +21,11 @@ import {
   normalizeAnswerKey,
   sanitizeContent,
 } from '#modules/questions/question.rules.js';
-import { questionBankForScope } from '#modules/questions/question.model.js';
+import {
+  PlatformQuestion,
+  Question,
+  questionBankForScope,
+} from '#modules/questions/question.model.js';
 import { assertQuestionTypeEnabled } from '#modules/settings/setting.service.js';
 import { Subject } from '#modules/subjects/subject.model.js';
 import { Topic } from '#modules/topics/topic.model.js';
@@ -26,16 +36,14 @@ import { toMongoPagination } from '#utils/pagination.js';
 import { escapeRegex } from '#utils/search.js';
 import { moveToBin } from '#utils/soft-delete.js';
 
-export async function listQuestions(query, user) {
+async function questionListFilter(query, user, subjects) {
   const {
-    page,
-    limit,
-    sort,
     type,
     difficulty,
     tag,
     isActive,
     onlyMine,
+    aiGenerated,
     hasImages,
     search,
     classId,
@@ -44,16 +52,24 @@ export async function listQuestions(query, user) {
     topicId,
   } = query;
 
-  const filter = { ...readScope(user, query.subjectId), ...dateMatch(query, DATE_FIELDS.questions) };
+  const filter = {
+    ...subjects,
+    ...dateMatch(query, DATE_FIELDS.questions),
+  };
+  if(query.unclassified)filter.primaryTopicId=null;
   if (type) filter.type = type;
   if (classId) filter.classIds = toObjectId(classId);
   if (boardIds?.length) filter.boardIds = { $in: boardIds.map(toObjectId) };
   else if (boardId) filter.boardIds = toObjectId(boardId);
-  if (topicId) filter.topicIds = toObjectId(topicId);
+  if (topicId) {
+    const children = await Topic.find({ parentId: topicId }).select('_id').lean();
+    filter.topicIds = { $in: [toObjectId(topicId), ...children.map((child) => child._id)] };
+  }
   if (difficulty) filter.difficulty = difficulty;
   if (tag) filter.tags = tag.toLowerCase();
   if (isActive !== undefined) filter.isActive = isActive;
   if (onlyMine) filter.createdBy = toObjectId(user.id);
+  if (aiGenerated !== undefined) filter.aiGenerated = aiGenerated ? true : { $ne: true };
   if (hasImages === true) {
     filter.$or = [{ 'media.0': { $exists: true } }, { 'options.image': { $exists: true } }];
   } else if (hasImages === false) {
@@ -66,31 +82,142 @@ export async function listQuestions(query, user) {
     const textMatch = [{ stemText: pattern }, { stemText: { $in: [null, ''] }, stem: pattern }];
     filter.$and = [...(filter.$and ?? []), { $or: textMatch }];
   }
+  return filter;
+}
 
-  const { skip } = toMongoPagination({ page, limit });
+function questionListRows(Model, filter) {
+  return Model.find(filter)
+    .select('+aiGenerated')
+    .populate('subjectId', 'code name')
+    .populate('classIds', 'code name')
+    .populate('boardIds', 'code name')
+    .populate('topicIds', 'name')
+    .populate('createdBy', 'fullName email');
+}
 
+export async function listQuestions(query, user) {
+  const { skip, limit } = toMongoPagination(query);
+  const Model = questionBankForScope();
+  const filter = await questionListFilter(query, user, readScope(user, query.subjectId));
   const [items, total] = await Promise.all([
-    questionBankForScope()
-      .find(filter)
-      .sort(sort ?? '-createdAt')
+    questionListRows(Model, filter)
+      .sort(query.sort ?? '-createdAt')
       .skip(skip)
-      .limit(limit)
-      .populate('subjectId', 'code name')
-      .populate('classIds', 'code name')
-      .populate('boardIds', 'code name')
-      .populate('topicIds', 'name')
-      .populate('createdBy', 'fullName email'),
-    questionBankForScope().countDocuments(filter),
+      .limit(limit),
+    Model.countDocuments(filter),
   ]);
 
   // Answer keys are never included in a list response, whatever the role.
   return { items: items.map((item) => item.toJSON()), total };
 }
 
-export async function getQuestion(id, user) {
+export async function listCombinedQuestions(query, user) {
+  if (inPlatformScope()) return listQuestions(query, user);
+  const { skip, limit } = toMongoPagination(query);
+  const localFilter = await questionListFilter(query, user, readScope(user));
+  const subject = query.subjectId ? { subjectId: toObjectId(query.subjectId) } : {};
+  const localScope = {
+    ...(query.localSubjectIds && { subjectId: { $in: toObjectIds(query.localSubjectIds) } }),
+    ...(query.localClassIds && { classIds: { $in: toObjectIds(query.localClassIds) } }),
+  };
+  if (query.subjectId || Object.keys(localScope).length) {
+    localFilter.$and = [...(localFilter.$and ?? []), subject, localScope];
+  }
+  const globalFilter = await withPlatformScope(() =>
+    questionListFilter(
+      {
+        ...query,
+        boardIds: query.globalBoardIds ?? query.boardIds,
+        onlyMine: false,
+        isActive: true,
+      },
+      user,
+      subject,
+    ),
+  );
+  const includeGlobal =
+    !query.onlyMine && query.isActive !== false && query.globalBoardIds?.length !== 0;
+
+  const localMatch = { ...localFilter, organisationId: organisationId(), deletedAt: null };
+  const globalMatch = {
+    ...globalFilter,
+    organisationId: toObjectId(PLATFORM_LEARNER_SCOPE),
+    deletedAt: null,
+  };
+  const sort = Object.fromEntries(
+    (query.sort ?? '-createdAt')
+      .split(/\s+/)
+      .map((field) => (field.startsWith('-') ? [field.slice(1), -1] : [field, 1])),
+  );
+  sort._id = -1;
+  const rankedIds = (match, source) => [
+    { $match: match },
+    { $sort: sort },
+    { $limit: skip + limit },
+    {
+      $project: {
+        ...Object.fromEntries(Object.keys(sort).map((field) => [field, 1])),
+        source: { $literal: source },
+      },
+    },
+  ];
+  // Rank both banks before applying the page offset. Fetch full rows only for that page.
+  const [ranked, localTotal, globalTotal] = await Promise.all([
+    Question.collection
+      .aggregate(
+        [
+          ...rankedIds(localMatch, 'organisation'),
+          ...(includeGlobal
+            ? [
+                {
+                  $unionWith: {
+                    coll: PlatformQuestion.collection.name,
+                    pipeline: rankedIds(globalMatch, 'global'),
+                  },
+                },
+              ]
+            : []),
+          { $sort: { ...sort, source: 1 } },
+          { $skip: skip },
+          { $limit: limit },
+        ],
+        { allowDiskUse: true },
+      )
+      .toArray(),
+    Question.countDocuments(localFilter),
+    includeGlobal
+      ? withPlatformScope(() => PlatformQuestion.countDocuments(globalFilter).exec())
+      : 0,
+  ]);
+  const localIds = ranked.filter(({ source }) => source === 'organisation').map(({ _id }) => _id);
+  const globalIds = ranked.filter(({ source }) => source === 'global').map(({ _id }) => _id);
+  const [local, global] = await Promise.all([
+    localIds.length
+      ? questionListRows(Question, { ...localFilter, _id: { $in: localIds } }).exec()
+      : [],
+    globalIds.length
+      ? withPlatformScope(() =>
+          questionListRows(PlatformQuestion, { ...globalFilter, _id: { $in: globalIds } }).exec(),
+        )
+      : [],
+  ]);
+  const rows = new Map([
+    ...local.map((question) => [`organisation:${question.id}`, question.toJSON()]),
+    ...global.map((question) => [
+      `global:${question.id}`,
+      { ...question.toJSON(), source: 'global' },
+    ]),
+  ]);
+  return {
+    items: ranked.map(({ _id, source }) => rows.get(`${source}:${_id}`)).filter(Boolean),
+    total: localTotal + globalTotal,
+  };
+}
+
+export async function getQuestion(id, user, { activeOnly = false, includeAnswer = true } = {}) {
   const question = await questionBankForScope()
-    .findById(id)
-    .select('+correctAnswer +explanation')
+    .findOne({ _id: id, ...(activeOnly && { isActive: true }) })
+    .select('+correctAnswer +explanation +aiGenerated')
     .populate('subjectId', 'code name')
     .populate('classIds', 'code name')
     .populate('boardIds', 'code name')
@@ -100,28 +227,15 @@ export async function getQuestion(id, user) {
   if (!question) throw ApiError.notFound('Question not found');
   assertCanRead(user, subjectIdOf(question));
 
-  return toResponse(question, { includeAnswer: canWrite(user, subjectIdOf(question)) });
+  return toResponse(question, {
+    includeAnswer: includeAnswer && canWrite(user, subjectIdOf(question)),
+  });
 }
 
 export async function createQuestion(input, user) {
-  const payload = sanitizeContent(input);
-  assertSubjectScope(user, payload.subjectId);
-  await assertSubjectUsable(payload.subjectId);
-  await assertQuestionTypeEnabled(payload.type);
-  payload.classIds = await assertClassScope(user, payload.classIds);
-  payload.boardIds = await assertBoardsUsable(payload.boardIds);
-  payload.topicIds = await assertTopicsUsable(payload.topicIds, payload.subjectId);
-
-  assertOptionsMatchType(payload.type, payload.options);
-  assertOptionsUsable(payload.type, payload.options);
-  assertContent(payload);
-  assertMediaReferences(collectMedia(payload));
-
-  const question = await questionBankForScope().create({
-    ...payload,
-    correctAnswer: normalizeAnswerKey(payload),
-    createdBy: user.id,
-  });
+  const curriculum = await validateQuestionCurriculum(input, user);
+  const payload = validateQuestionContent({ ...input, ...curriculum });
+  const question = await questionBankForScope().create({ ...payload, createdBy: user.id });
 
   await question.populate([
     { path: 'subjectId', select: 'code name' },
@@ -132,13 +246,36 @@ export async function createQuestion(input, user) {
   return toResponse(question, { includeAnswer: true });
 }
 
+export async function validateQuestionCurriculum(payload, user) {
+  assertSubjectScope(user, payload.subjectId);
+  await assertSubjectUsable(payload.subjectId);
+  await assertQuestionTypeEnabled(payload.type);
+  const classIds = await assertClassScope(user, payload.classIds);
+  const boardIds = await assertBoardsUsable(payload.boardIds);
+  const topicIds = await assertTopicsUsable(payload.topicIds, payload.subjectId);
+
+  return { classIds, boardIds, ...await validatedPath({...payload,topicIds}) };
+}
+
+export function validateQuestionContent(input) {
+  const payload = sanitizeContent(input);
+  assertOptionsMatchType(payload.type, payload.options);
+  assertOptionsUsable(payload.type, payload.options);
+  assertContent(payload);
+  assertMediaReferences(collectMedia(payload));
+
+  return { ...payload, correctAnswer: normalizeAnswerKey(payload) };
+}
+
 /**
  * Editing a question never changes a running exam: published papers are
  * immutable snapshots and only pick up edits when the exam is published again.
  */
 export async function updateQuestion(id, input, user) {
   const payload = sanitizeContent(input);
-  const question = await questionBankForScope().findById(id).select('+correctAnswer +explanation');
+  const question = await questionBankForScope()
+    .findById(id)
+    .select('+correctAnswer +explanation +aiGenerated');
   if (!question) throw ApiError.notFound('Question not found');
 
   assertSubjectScope(user, subjectIdOf(question));
@@ -180,6 +317,8 @@ export async function updateQuestion(id, input, user) {
     payload.topicIds = wanted;
   }
 
+  await assertSubjectUsable(subjectIdOf(question));
+ Object.assign(payload,await validatedPath({...question.toObject(),...payload}));
   const options = payload.options ?? question.options?.map((option) => option.toObject());
   const answerTouched = payload.correctAnswer !== undefined || payload.options !== undefined;
 

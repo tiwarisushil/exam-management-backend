@@ -1,3 +1,5 @@
+import {learningRouter} from '#modules/learning/learning.routes.js';
+import { insightsRouter } from '#modules/insights/insights.routes.js';
 import {
   organisationRouter,
   publicSaasRouter,
@@ -81,6 +83,8 @@ tenant.get('/mock-exams/landing', contentLimiter, mockExamLandingList);
 tenant.use('/mock-exams', ...content, mockExamRouter);
 tenant.use('/settings', ...content, settingRouter);
 tenant.use('/media', ...content, mediaRouter);
+tenant.use('/analytics', ...content,learningRouter);
+tenant.use('/insights', ...content, insightsRouter);
 tenant.use('/admin', ...content, adminRouter);
 
 tenant.use('/attempts', attemptRouter);

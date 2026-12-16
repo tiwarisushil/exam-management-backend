@@ -1,9 +1,10 @@
 import { organisationId } from '#modules/organisations/context.js';
 import { createHash, randomBytes } from 'node:crypto';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 
 import express from 'express';
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 import { config } from '#config/index.js';
@@ -73,7 +74,7 @@ export async function savePaperThumbnail(buffer, paperId) {
 }
 
 /** Saves an uploaded image and returns the same reference shape as S3. */
-export async function saveImage(buffer, { subjectId, fileName }) {
+export async function saveImage(buffer, { subjectId, fileName, id = randomBytes(12).toString('hex') }) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw ApiError.badRequest('Send the image as the request body', { code: 'EMPTY_UPLOAD' });
   }
@@ -86,7 +87,6 @@ export async function saveImage(buffer, { subjectId, fileName }) {
   }
 
   const folder = organisationId() + '/' + (subjectId ?? 'unsorted');
-  const id = randomBytes(12).toString('hex');
   const base = slug(fileName) || 'image';
   const name = `s3-${id}-${base}.${detected.ext}`;
 
@@ -101,9 +101,19 @@ export async function saveImage(buffer, { subjectId, fileName }) {
   };
 }
 
+/** Removes a server-created generation upload within the current bank. */
+export async function deleteGeneratedImage({ subjectId, id }) {
+  await s3.send(
+    new DeleteObjectCommand({
+      Bucket: media.bucket,
+      Key: `exam-media/questions/${organisationId()}/${subjectId}/s3-${id}-generated-diagram.webp`,
+    }),
+  );
+}
+
 /**
  * Public, read-only file serving. Image tags cannot send a bearer token, so
- * these routes sign opaque object names without giving the bucket public access.
+ * these routes serve opaque object names without giving the bucket public access.
  */
 export function mediaFiles(prefix) {
   const router = express.Router();
@@ -112,7 +122,8 @@ export function mediaFiles(prefix) {
     const patterns = {
       logos: /^\/(?:platform|[a-f0-9]{24})\/s3-[a-f0-9]{24}\.(?:jpg|png|gif|webp)$/,
       thumbnails: /^\/[a-f0-9]{24}\/s3-[a-f0-9]{64}\.(?:jpg|png|gif|webp)$/,
-      questions: /^\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\/s3-[a-f0-9]{24}-[a-z0-9-]+\.(?:jpg|png|gif|webp)$/,
+      questions:
+        /^\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\/s3-[a-f0-9]{24}-[a-z0-9-]+\.(?:jpg|png|gif|webp)$/,
     };
     router.get(
       prefix === 'questions' ? '/:organisation/:folder/:fileName' : '/:owner/:fileName',
@@ -122,6 +133,18 @@ export function mediaFiles(prefix) {
           Bucket: media.bucket,
           Key: 'exam-media/' + prefix + req.path,
         });
+        // Canvas capture needs the API's CORS headers on the image response itself.
+        if (prefix === 'questions') {
+          const image = await s3.send(command).catch((error) => {
+            if (error.name === 'NoSuchKey') throw ApiError.notFound('Question image not found');
+            throw error;
+          });
+          const extension = path.extname(req.path).slice(1);
+          const type = SIGNATURES.find(({ ext }) => ext === extension).type;
+          res.set('Cache-Control', 'no-store').type(type);
+          await pipeline(image.Body, res);
+          return;
+        }
         const url = await getSignedUrl(s3, command, { expiresIn: 300 });
         res.set('Cache-Control', 'no-store').redirect(url);
       },
@@ -141,7 +164,7 @@ function slug(fileName = '') {
 }
 
 /** Width/height from the file header, so the UI can reserve space before loading. */
-function readDimensions(buffer, type) {
+export function readDimensions(buffer, type) {
   try {
     if (type === 'image/png')
       return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };

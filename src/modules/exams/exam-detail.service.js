@@ -1,7 +1,10 @@
 import { subjectQuestionTargetCheck } from '#modules/exams/subject-question-targets.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
-import { publishedPaperForExport } from '#modules/exams/paper-questions.service.js';
+import {
+  curriculumReadiness,
+  publishedPaperForExport,
+} from '#modules/exams/paper-questions.service.js';
 import { countReachableStudents } from '#modules/exams/exam-assignment.service.js';
 import { paperQuestions } from '#modules/exams/exam-rules.js';
 import { resolveMarks, totalMarksOf } from '#modules/exams/marking.js';
@@ -57,6 +60,7 @@ async function toExamDetail(exam) {
       id: section.id,
       title: section.title,
       instructions: section.instructions ?? '',
+      ...(section.questionLimit != null && { questionLimit: section.questionLimit }),
       marksPerQuestion: section.marksPerQuestion,
       negativeMarksPerQuestion: section.negativeMarksPerQuestion,
       questionCount: entries.length,
@@ -77,7 +81,11 @@ async function toExamDetail(exam) {
     questionCount: exam.questions.length,
     sections,
     paperSummary: summarizePaper(sections),
-    readiness: await getPublishReadiness(exam),
+    readiness: await curriculumReadiness(
+      exam,
+      questions,
+      await getPublishReadiness(exam, questions),
+    ),
   };
 }
 

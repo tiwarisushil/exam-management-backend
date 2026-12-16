@@ -67,6 +67,7 @@ export const QUEUES = Object.freeze({
   ANSWER_FLUSH: 'answer-flush',
   GRADING: 'grading',
   RESULT_PUBLISH: 'result-publish',
+  QUESTION_GENERATION: 'question-generation',
 });
 
 export const REDIS_KEYS = Object.freeze({
@@ -86,3 +87,5 @@ export const REDIS_KEYS = Object.freeze({
   attemptLock: (attemptId) => `org:${organisationId()}:attempt:lock:${attemptId}`,
   startLock: (examId, userId) => `org:${organisationId()}:attempt:start:${examId}:${userId}`,
 });
+export const MAX_SECTION_QUESTIONS = 500;
+export const MAX_PAPER_QUESTIONS = 10_000;

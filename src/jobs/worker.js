@@ -1,7 +1,7 @@
 import { withOrganisation } from '#modules/organisations/context.js';
 import process from 'node:process';
 
-import { Worker } from 'bullmq';
+import { UnrecoverableError, Worker } from 'bullmq';
 
 import { QUEUES } from '#config/constants.js';
 import { closeInfrastructure, initInfrastructure } from '#loaders/index.js';
@@ -10,6 +10,7 @@ import { startAttemptRecovery } from '#jobs/attempt-recovery.js';
 import { answerFlushProcessor } from '#jobs/processors/answer-flush.processor.js';
 import { gradingProcessor } from '#jobs/processors/grading.processor.js';
 import { resultPublishProcessor } from '#jobs/processors/result-publish.processor.js';
+import { processQuestionGeneration } from '#modules/questions/question-generation.service.js';
 import { createLogger } from '#utils/logger.js';
 
 const log = createLogger('worker');
@@ -25,6 +26,7 @@ const definitions = [
   { name: QUEUES.ANSWER_FLUSH, processor: answerFlushProcessor, concurrency: 20 },
   { name: QUEUES.GRADING, processor: gradingProcessor, concurrency: 10 },
   { name: QUEUES.RESULT_PUBLISH, processor: resultPublishProcessor, concurrency: 2 },
+  { name: QUEUES.QUESTION_GENERATION, processor: processQuestionGeneration, concurrency: 2 },
 ];
 
 async function bootstrap() {
@@ -42,9 +44,12 @@ async function bootstrap() {
     );
 
     worker.on('completed', (job) => log.debug({ queue: name, jobId: job.id }, 'Job completed'));
-    worker.on('failed', (job, error) =>
-      log.error({ queue: name, jobId: job?.id, err: error }, 'Job failed'),
-    );
+    worker.on('failed', (job, error) => {
+      const context = { queue: name, jobId: job?.id, attempt: job?.attemptsMade, err: error };
+      if (job && job.attemptsMade < job.opts.attempts && !(error instanceof UnrecoverableError))
+        log.warn(context, 'Job attempt failed, retry scheduled');
+      else log.error(context, 'Job failed');
+    });
     // Without a listener, a Redis connection error would crash the whole worker.
     worker.on('error', (error) => log.error({ queue: name, err: error }, 'Worker error'));
 

@@ -1,6 +1,8 @@
+import { assertCoverage } from '#modules/exams/blueprint.js';
 import { ATTEMPT_SOURCE, EXAM_STATUS, REDIS_KEYS } from '#config/constants.js';
 import { getRedis } from '#loaders/redis.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
+import { assertClassScope } from '#modules/classes/class.service.js';
 import { assertPaperMatchesBoard, selectedBoardIds } from '#modules/exams/exam-rules.js';
 import { assertPaperUnchanged } from '#modules/exams/paper-questions.service.js';
 import { updatePaperThumbnail } from '#modules/exams/paper-thumbnail.service.js';
@@ -11,6 +13,9 @@ import { resolveMarks } from '#modules/exams/marking.js';
 import { savePaperThumbnail } from '#modules/media/s3-storage.js';
 import { getMockExam, getPublishReadiness } from '#modules/mock-exams/mock-exam-detail.service.js';
 import {
+  assertPaperMatchesClasses,
+  assertPaperMatchesSubjects,
+  assertSubjectsUsable,
   paperQuestions,
   loadMockExam,
   toMockSettings,
@@ -30,8 +35,26 @@ const log = createLogger('mock-exams');
 /** Practice papers stay warm for a long time — students may start any day. */
 const SNAPSHOT_RETENTION_SECONDS = 90 * 24 * 60 * 60;
 
+// Teachers can confirm the saved batches, never replace them with a broader audience.
+function assertTeacherAudience(mock, audience) {
+  const saved = mock.organisationAudience.batches;
+  if (!saved.length || mock.organisationAudience.classIds.length || audience?.mode === 'all') {
+    throw ApiError.forbidden('Choose your assigned batches in Details before publishing');
+  }
+  if (audience?.mode !== 'groups') return;
+  const requested = new Set(audience.batches);
+  if (
+    audience.classIds.length ||
+    audience.excludedStudentIds.length ||
+    requested.size !== saved.length ||
+    saved.some((name) => !requested.has(name))
+  ) {
+    throw ApiError.forbidden('Publish only to the batches saved in Details');
+  }
+}
+
 export async function publishMockExam(id, user, thumbnail, audience) {
-  const mockExam = await loadMockExam(id);
+  const mockExam = await loadMockExam(id, user);
 
   if (mockExam.status !== EXAM_STATUS.DRAFT) {
     throw ApiError.conflict('Only draft mock exams can be published', {
@@ -42,9 +65,18 @@ export async function publishMockExam(id, user, thumbnail, audience) {
   if (audience && audience.mode !== 'current' && inPlatformScope()) {
     throw ApiError.badRequest('Organisation audiences are available for organisation mocks');
   }
-  if (audience?.mode === 'groups') await prepareGroupAudience(audience);
+  const teacher = user.role === 'teacher';
+  if (teacher) {
+    assertTeacherAudience(mockExam, audience);
+    await assertSubjectsUsable(mockExam.subjectIds);
+    await assertClassScope(user, mockExam.classIds);
+  } else if (audience?.mode === 'groups') await prepareGroupAudience(audience);
 
   const questions = await paperQuestions(mockExam, { answers: true });
+  if (teacher) {
+    assertPaperMatchesSubjects(questions, mockExam.subjectIds);
+    assertPaperMatchesClasses(questions, mockExam.classIds);
+  }
   const readiness = await getPublishReadiness(mockExam, questions);
   if (!readiness.ready) {
     throw ApiError.badRequest('The mock exam is not ready to publish', {
@@ -89,11 +121,14 @@ export async function publishMockExam(id, user, thumbnail, audience) {
   }
 
   await transaction(async () => {
-    const current = await loadMockExam(id);
+    const current = await loadMockExam(id, user);
     if (current.status !== EXAM_STATUS.DRAFT)
       throw ApiError.conflict('Mock exam already published');
     assertPaperUnchanged(mockExam, current);
-    if (audience?.mode === 'groups') {
+    if (teacher) {
+      assertTeacherAudience(current, audience);
+      await reserveCustomBatches(current.organisationAudience.batches);
+    } else if (audience?.mode === 'groups') {
       const { batches, classIds, excludedStudentIds } = await prepareGroupAudience(audience);
       await reserveCustomBatches(batches);
       current.organisationAudience = { batches, classIds };
@@ -115,7 +150,7 @@ export async function publishMockExam(id, user, thumbnail, audience) {
     { mockExamId: id, version, questions: paper.length, sections: sections.length },
     'Mock exam published',
   );
-  return getMockExam(id);
+  return getMockExam(id, { user });
 }
 
 export async function replaceThumbnail(id, user, image) {
@@ -220,6 +255,7 @@ export function buildMockSnapshot(mockExam, questions, subjectSnapshots = new Ma
       negativeMarks,
     };
   });
+  assertCoverage(mockExam,paper);
   const answerKey = questions.map((question) => ({
     questionId: question._id,
     correctAnswer: question.correctAnswer,

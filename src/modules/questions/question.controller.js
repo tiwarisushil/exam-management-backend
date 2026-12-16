@@ -2,12 +2,16 @@ import * as questionService from '#modules/questions/question.service.js';
 import { paginationMeta, sendCreated, sendNoContent, sendSuccess } from '#utils/api-response.js';
 import { asyncHandler } from '#utils/async-handler.js';
 
-export const list = asyncHandler(async (req, res) => {
-  const { items, total } = await questionService.listQuestions(req.query, req.user);
-  return sendSuccess(res, items, {
-    meta: paginationMeta({ page: req.query.page, limit: req.query.limit, total }),
+const listResponse = (load) =>
+  asyncHandler(async (req, res) => {
+    const { items, total } = await load(req.query, req.user);
+    return sendSuccess(res, items, {
+      meta: paginationMeta({ page: req.query.page, limit: req.query.limit, total }),
+    });
   });
-});
+
+export const list = listResponse(questionService.listQuestions);
+export const listCombined = listResponse(questionService.listCombinedQuestions);
 
 export const stats = asyncHandler(async (req, res) =>
   sendSuccess(res, await questionService.getQuestionStats(req.query, req.user)),

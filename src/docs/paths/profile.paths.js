@@ -39,6 +39,17 @@ export const profilePaths = {
     },
   },
 
+  '/profile/batches': {
+    get: {
+      tags: [TAG],
+      summary: 'List the current teacher’s assigned batches',
+      responses: {
+        200: arrayResponse('Assigned batch names. Empty for other roles.', { type: 'string' }),
+        ...commonErrors,
+      },
+    },
+  },
+
   '/profile/subjects': {
     get: {
       tags: [TAG],

@@ -11,6 +11,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withOrganisation } from '#modules/organisations/context.js';
 import { gradingProcessor } from '#jobs/processors/grading.processor.js';
+import { Worker } from 'bullmq';
+import { bullConnection, queuePrefix } from '#jobs/connection.js';
+import { flushAnswersToMongo } from '#modules/attempts/attempt.service.js';
 import { cleanOrphanedQuestionImages } from './helpers/legacy-media-cleanup.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
 import { Result } from '#modules/reports/result.model.js';
@@ -21,13 +24,14 @@ import { after, before, beforeEach, describe, fixtureId, it } from './helpers/te
 
 import request from 'supertest';
 
-import { ATTEMPT_SOURCE, REDIS_KEYS, ROLES } from '#config/constants.js';
+import { ATTEMPT_SOURCE, QUEUES, REDIS_KEYS, ROLES } from '#config/constants.js';
 import { getRedis } from '#loaders/redis.js';
 import { ExamAssignment } from '#modules/exams/exam-assignment.model.js';
 import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import { Question } from '#modules/questions/question.model.js';
+import { Topic } from '#modules/topics/topic.model.js';
 import { User } from '#modules/users/user.model.js';
 import { createSubject, createUser } from './helpers/factories.js';
 import {
@@ -64,9 +68,12 @@ describe('exam builder', () => {
     await createUser({ role: ROLES.STUDENT, batch: 'BATCH-A' });
     await createUser({ role: ROLES.STUDENT, batch: 'BATCH-A' });
 
+    const primary = await Topic.create({subjectId:math.id,name:'Foundations',createdBy:user.id});
     questions = await Question.create([
       {
         subjectId: math.id,
+        primaryTopicId: primary.id,
+        topicIds:[primary.id],
         type: 'mcq_single',
         stem: 'Two plus two?',
         options: [
@@ -78,6 +85,8 @@ describe('exam builder', () => {
       },
       {
         subjectId: math.id,
+        primaryTopicId: primary.id,
+        topicIds:[primary.id],
         type: 'fill_blank',
         stem: 'Seven ____ three is ten.',
         correctAnswer: ['plus'],
@@ -85,6 +94,8 @@ describe('exam builder', () => {
       },
       {
         subjectId: math.id,
+        primaryTopicId: primary.id,
+        topicIds:[primary.id],
         type: 'true_false',
         stem: '',
         media: [
@@ -122,6 +133,95 @@ describe('exam builder', () => {
     );
     return response.body.data;
   }
+
+  it('bulk-selects exact topic counts across subjects without reusing or saving questions', async () => {
+    const science = await createSubject({ code: 'SCI', name: 'Science' });
+    const createdBy = questions[0].createdBy;
+    const [first, second, third] = await Topic.create([
+      { subjectId: math.id, name: 'Arithmetic', createdBy },
+      { subjectId: math.id, name: 'Equations', createdBy },
+      { subjectId: science.id, name: 'Motion', createdBy },
+    ]);
+    await Question.updateOne(
+      { _id: questions[0].id },
+      { $set: { topicIds: [first.id, second.id], aiGenerated: true } },
+    );
+    await Question.updateOne({ _id: questions[1].id }, { $set: { topicIds: [first.id] } });
+    const scienceQuestions = await Question.create(
+      ['Velocity', 'Acceleration'].map((stem) => ({
+        subjectId: science.id,
+        topicIds: [third.id],
+        type: 'fill_blank',
+        stem,
+        correctAnswer: ['Answer'],
+        createdBy,
+      })),
+    );
+    const exam = await createDraft({
+      subjectIds: [math.id, science.id],
+      subjectQuestionTargets: [
+        { subjectId: math.id, count: 2 },
+        { subjectId: science.id, count: 2 },
+      ],
+    });
+    const select = (payload) =>
+      request(app)
+        .post(`${prefix}/exams/${exam.id}/paper/random-questions`)
+        .set(auth(token))
+        .send(payload);
+    const input = {
+      difficulties: ['medium'],
+      count: 4,
+      topicIds: [first.id, second.id, third.id],
+      topicCounts: [
+        { topicId: first.id, count: 1 },
+        { topicId: second.id, count: 1 },
+        { topicId: third.id, count: 2 },
+      ],
+    };
+    const selected = (await select(input).expect(200)).body.data;
+    assert.equal(selected.length, 4);
+    assert.equal(selected[0].id, questions[1].id);
+    assert.equal(selected[1].id, questions[0].id);
+    assert.equal(selected[1].aiGenerated, true);
+    assert.deepEqual(
+      new Set(selected.slice(2).map(({ id }) => id)),
+      new Set(scienceQuestions.map(({ id }) => id)),
+    );
+    assert.ok(selected.every((question) => question.correctAnswer === undefined));
+    assert.equal((await Exam.findById(exam.id)).questions.length, 0);
+
+    await Question.updateOne({ _id: questions[1].id }, { $set: { isActive: false } });
+    const unavailable = await select(input).expect(422);
+    assert.equal(unavailable.body.error.code, 'INSUFFICIENT_TOPIC_QUESTIONS');
+    await Question.updateOne({ _id: questions[1].id }, { $set: { isActive: true } });
+    const overTarget = await select({
+      ...input,
+      topicCounts: [
+        { topicId: first.id, count: 2 },
+        { topicId: second.id, count: 1 },
+        { topicId: third.id, count: 1 },
+      ],
+    }).expect(422);
+    assert.equal(overTarget.body.error.code, 'SUBJECT_TARGET_REACHED');
+    await select({ ...input, topicCounts: input.topicCounts.slice(1) }).expect(422);
+
+    const { topicCounts, ...subjectSelection } = input;
+    const subjectDraw = {
+      ...subjectSelection,
+      subjectCounts: [
+        { subjectId: math.id, count: 2 },
+        { subjectId: science.id, count: 2 },
+      ],
+    };
+    const bySubject = await select(subjectDraw).expect(200);
+    assert.equal(bySubject.body.data.length, 4);
+    assert.equal(bySubject.body.data.filter(({ subjectId }) => subjectId === math.id).length, 2);
+    assert.equal(bySubject.body.data.filter(({ subjectId }) => subjectId === science.id).length, 2);
+
+    const shortage = await select({ ...subjectDraw, topicIds: [second.id, third.id] }).expect(422);
+    assert.equal(shortage.body.error.code, 'INSUFFICIENT_SUBJECT_QUESTIONS');
+  });
 
   it('lists and exports one row for each filtered attempt, including students still taking the exam', async () => {
     const exam = await createDraft();
@@ -292,6 +392,90 @@ describe('exam builder', () => {
       },
     ],
     ...overrides,
+  });
+
+  it('enforces section question limits and the combined subject budget in both paper types', async () => {
+    const sections = [
+      { title: 'Section A', questionLimit: 1 },
+      { title: 'Section B', questionLimit: 2 },
+    ];
+    const exam = await createDraft({ markingScheme: 'paper', sections });
+    const mock = expectStatus(
+      await request(app)
+        .post(`${prefix}/mock-exams`)
+        .set(auth(token))
+        .send({
+          title: 'Section limits mock',
+          durationMinutes: 45,
+          subjectIds: [math.id],
+          subjectQuestionTargets: [{ subjectId: math.id, count: 3 }],
+          initialPaper: { markingScheme: 'paper', marksPerQuestion: 1, sections },
+        }),
+      201,
+    ).body.data;
+    for (const [kind, draft] of [
+      ['exams', exam],
+      ['mock-exams', mock],
+    ]) {
+      assert.deepEqual(
+        draft.sections.map(({ questionLimit }) => questionLimit),
+        [1, 2],
+      );
+      const save = (first, second) =>
+        request(app)
+          .put(`${prefix}/${kind}/${draft.id}/paper`)
+          .set(auth(token))
+          .send({
+            markingScheme: 'paper',
+            marksPerQuestion: 1,
+            sections: [first, second].map(({ items, ...changes }, index) => ({
+              id: draft.sections[index].id,
+              title: sections[index].title,
+              questions: items.map((question) => ({ questionId: question.id })),
+              ...changes,
+            })),
+          });
+      const blocked = expectStatus(
+        await save({ items: questions.slice(0, 2) }, { items: [] }),
+        422,
+      );
+      assert.equal(blocked.body.error.code, 'SECTION_QUESTION_LIMIT_REACHED');
+      assert.equal(blocked.body.error.details[0].field, 'sections.0.questionLimit');
+      const saved = expectStatus(
+        await save({ items: questions.slice(0, 1) }, { items: questions.slice(1) }),
+        200,
+      ).body.data;
+      assert.deepEqual(
+        saved.sections.map(({ questionCount, questionLimit }) => [questionCount, questionLimit]),
+        [
+          [1, 1],
+          [2, 2],
+        ],
+      );
+      expectStatus(
+        await save(
+          { items: questions.slice(0, 2), questionLimit: null },
+          { items: questions.slice(2) },
+        ),
+        422,
+      );
+      const overBudget = expectStatus(
+        await save(
+          { items: questions.slice(0, 1), questionLimit: 2 },
+          { items: questions.slice(1), questionLimit: 2 },
+        ),
+        422,
+      );
+      assert.equal(overBudget.body.error.code, 'SECTION_QUESTION_TOTAL_EXCEEDED');
+      const reduced = expectStatus(
+        await request(app)
+          .patch(`${prefix}/${kind}/${draft.id}`)
+          .set(auth(token))
+          .send({ subjectQuestionTargets: [{ subjectId: math.id, count: 2 }] }),
+        422,
+      );
+      assert.equal(reduced.body.error.code, 'SECTION_QUESTION_TOTAL_EXCEEDED');
+    }
   });
 
   it('freezes the whole-paper award and penalty across sections for exams and mocks', async () => {
@@ -645,16 +829,19 @@ describe('exam builder', () => {
     assert.equal((await mine(bannedAuth)).length, 0);
     assert.equal((await mine(includedAuth)).length, 1);
 
+    // Audience membership controls entry. The retired application routes cannot bypass a ban.
     await request(app)
       .patch(`${prefix}/exams/${exam.id}/applications-open`)
       .set(auth(token))
       .send({ applicationsOpen: true })
-      .expect(200);
+      .expect(404)
+      .expect(({ body }) => assert.equal(body.error.code, 'ROUTE_NOT_FOUND'));
     await request(app)
       .post(`${prefix}/attempts/applications/${exam.id}`)
       .set(bannedAuth)
       .send({})
-      .expect(403);
+      .expect(404)
+      .expect(({ body }) => assert.equal(body.error.code, 'ROUTE_NOT_FOUND'));
     await Exam.updateOne(
       { _id: exam.id },
       { $set: { scheduleStart: new Date(Date.now() - HOUR) } },
@@ -916,9 +1103,33 @@ describe('exam builder', () => {
     const foreign = await withOrganisation(new Types.ObjectId(), () => gradingProcessor(job));
     assert.equal(foreign.reason, 'missing');
     await redis.del(REDIS_KEYS.examAnswerKey(exam.id, 1));
-    const graded = await gradingProcessor(job);
+    await flushAnswersToMongo(attempt.id, { enqueueGrade: true });
+    const completion = Promise.withResolvers();
+    let tries = 0;
+    const worker = new Worker(
+      QUEUES.GRADING,
+      async (queued) => {
+        assert.equal(queued.data.attemptId, attempt.id);
+        if (++tries < 3) throw new Error('Temporary grading interruption');
+        return withOrganisation(queued.data.organisationId, () => gradingProcessor(queued));
+      },
+      { prefix: queuePrefix, connection: { ...bullConnection } },
+    );
+    worker.on('completed', (_, result) => completion.resolve(result));
+    worker.on('error', completion.reject);
+    const timer = setTimeout(() => completion.reject(new Error('Grading retry timed out')), 12000);
+    let graded;
+    try {
+      graded = await completion.promise;
+      assert.equal(tries, 3);
+    } finally {
+      clearTimeout(timer);
+      await worker.close();
+    }
     assert.equal(graded.graded, true);
     assert.equal(graded.score, 4, 'the late-arriving older edit does not change the score');
+    assert.equal((await gradingProcessor(job)).reason, 'already_graded');
+    assert.equal(await Result.countDocuments({ attemptId: attempt.id }), 1);
     const resultPath = `${prefix}/attempts/${attempt.id}/result`;
     const studentAuth = auth(studentLogin.body.data.accessToken);
     await request(app).get(resultPath).set(studentAuth).expect(403);
@@ -929,7 +1140,11 @@ describe('exam builder', () => {
     assert.equal(pendingHistory.items[0].isPublished, false);
     assert.equal(pendingHistory.items[0].publishedAt, null);
     const myAnalytics = (query = {}) =>
-      request(app).get(`${prefix}/attempts/analytics/mine`).query(query).set(studentAuth).expect(200);
+      request(app)
+        .get(`${prefix}/attempts/analytics/mine`)
+        .query(query)
+        .set(studentAuth)
+        .expect(200);
     const pendingAnalytics = (await myAnalytics()).body.data;
     assert.equal(pendingAnalytics.summary.started, 1);
     assert.equal(pendingAnalytics.summary.scored, 0);
@@ -958,9 +1173,15 @@ describe('exam builder', () => {
     assert.equal(combined.subjects.length, 1);
     assert.equal(combined.trend[0]._id, attempt.id);
     const mockAnalytics = (await myAnalytics({ sourceType: ATTEMPT_SOURCE.MOCK_EXAM })).body.data;
-    assert.deepEqual(mockAnalytics.items.map((row) => row.attemptId), [mockAttempt.id]);
+    assert.deepEqual(
+      mockAnalytics.items.map((row) => row.attemptId),
+      [mockAttempt.id],
+    );
     const exams = (await myAnalytics({ sourceType: ATTEMPT_SOURCE.EXAM })).body.data;
-    assert.deepEqual(exams.items.map((row) => row.attemptId), [attempt.id]);
+    assert.deepEqual(
+      exams.items.map((row) => row.attemptId),
+      [attempt.id],
+    );
     assert.equal((await myAnalytics({ dateFrom: '2099-01-01' })).body.data.summary.started, 0);
     await Question.updateOne(
       { _id: questions[0].id },

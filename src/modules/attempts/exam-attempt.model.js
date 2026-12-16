@@ -30,6 +30,10 @@ const examAttemptSchema = new Schema(
     examId: { type: Schema.Types.ObjectId, ref: 'Exam' },
     mockExamId: { type: Schema.Types.ObjectId, ref: 'MockExam' },
     studentId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    activeSeconds: { type: Map, of: Number },
+    classIds: [Schema.Types.ObjectId],
+    batchIds: [Schema.Types.ObjectId],
+    analyticsAt: Date,
     snapshotVersion: { type: Number, required: true },
 
     status: {

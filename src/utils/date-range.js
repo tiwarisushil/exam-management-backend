@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const DATE_FIELDS = {
   exams: ['scheduleStart', 'createdAt', 'publishedAt'],
-  mocks: ['createdAt', 'publishedAt'],
+  mocks: ['createdAt', 'publishedAt', 'startAt'],
   accounts: ['createdAt', 'lastLoginAt'],
   attempts: ['startAt'],
   questions: ['createdAt', 'updatedAt'],

@@ -24,7 +24,7 @@ export function mockAccess(mock, learner, classes) {
   if (isExcludedFromPaper(mock, learner._id)) return 'hidden';
 
   if (mock.ownerId) {
-    return learner.role === ROLES.INDIVIDUAL && String(mock.ownerId) === String(learner._id)
+    return [ROLES.INDIVIDUAL,ROLES.STUDENT].includes(learner.role) && String(mock.ownerId) === String(learner._id)
       ? 'available'
       : 'hidden';
   }

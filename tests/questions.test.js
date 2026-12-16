@@ -315,8 +315,9 @@ describe('question bank', () => {
       createdBy: admin._id,
     });
 
+    expectStatus(await post(teacherToken,mcq({topicIds:[algebra.id,calculus.id]})),422);
     const created = expectStatus(
-      await post(teacherToken, mcq({ stem: 'Multi-topic', topicIds: [algebra.id, calculus.id] })),
+      await post(teacherToken, mcq({ stem: 'Multi-topic',primaryTopicId:algebra.id, topicIds: [algebra.id, calculus.id] })),
       201,
     );
     assert.deepEqual(created.body.data.topicIds.map((item) => item.name).sort(), [

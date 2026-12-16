@@ -100,21 +100,27 @@ export function selectedBoardIds(paper) {
   return paper.boardIds ?? (paper.boardId ? [paper.boardId] : []);
 }
 
+export async function matchingGlobalBoardIds(boardIds) {
+  if (!boardIds.length) return [];
+  const boards = await Board.find({ _id: { $in: boardIds } })
+    .select('code')
+    .lean();
+  const globalBoards = await withPlatformScope(() =>
+    Board.find({ code: { $in: boards.map((board) => board.code) }, isActive: true })
+      .select('_id')
+      .lean()
+      .exec(),
+  );
+  return globalBoards.map((board) => board._id);
+}
+
 export async function assertPaperMatchesBoard(questions, boardIds) {
   if (!boardIds.length || !questions.length) return;
 
   const localIds = new Set(boardIds.map(String));
   let globalIds = new Set();
   if (questions.some((question) => question.source === 'global')) {
-    const boards = await Board.find({ _id: { $in: boardIds } })
-      .select('code')
-      .lean();
-    const globalBoards = await withPlatformScope(() =>
-      Board.find({ code: { $in: boards.map((board) => board.code) }, isActive: true })
-        .select('_id')
-        .lean(),
-    );
-    globalIds = new Set(globalBoards.map((board) => String(board._id)));
+    globalIds = new Set((await matchingGlobalBoardIds(boardIds)).map(String));
   }
   const outside = questions.filter((question) => {
     const allowed = question.source === 'global' ? globalIds : localIds;

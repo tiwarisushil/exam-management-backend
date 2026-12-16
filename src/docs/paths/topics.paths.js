@@ -8,6 +8,8 @@ import {
 import { jsonBody, pathParams, queryParams } from '#docs/zod-openapi.js';
 import {
   createTopicSchema,
+  suggestTopicsSchema,
+  bulkTopicsSchema,
   idParamSchema,
   listTopicsQuerySchema,
   updateTopicSchema,
@@ -23,6 +25,28 @@ const ABOUT = [
 ].join(' ');
 
 export const topicPaths = {
+  '/topics/suggest': {
+    post: {
+      tags: [TAG],
+      summary: 'Suggest topic names for a subject or subtopics for a parent topic',
+      requestBody: jsonBody(suggestTopicsSchema, {}),
+      responses: {
+        200: successResponse('Names for review', { type: 'array', items: { type: 'string' } }),
+        ...commonErrors,
+      },
+    },
+  },
+  '/topics/bulk': {
+    post: {
+      tags: [TAG],
+      summary: 'Save reviewed topic or subtopic names together',
+      requestBody: jsonBody(bulkTopicsSchema, {}),
+      responses: {
+        201: successResponse('Created topics', { type: 'array', items: ref('Topic') }),
+        ...commonErrors,
+      },
+    },
+  },
   '/topics': {
     get: {
       tags: [TAG],
@@ -31,9 +55,13 @@ export const topicPaths = {
       parameters: queryParams(listTopicsQuerySchema, {
         page: 'Page number, starting at 1.',
         limit: 'Page size, 1-100.',
-        sort: 'Allowed field to sort by, prefix with `-` for descending; defaults to `name`.',
+        sort: 'Sort by `name`, `createdAt`, or `questionCount`. Prefix with `-` for descending. Defaults to `name`.',
         subjectId: 'Limit to one subject.',
+        parentId:
+          'Use root for top-level topics or a topic ID for its children. Omit for both levels.',
         isActive: 'Filter archived topics in or out.',
+        includeQuestionCounts:
+          'Include the number of tagged questions outside the recycle bin for each topic.',
         search: 'Free-text match on name.',
       }),
       responses: {

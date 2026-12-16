@@ -1,5 +1,6 @@
 import { MARKING_SCHEMES } from '#config/constants.js';
 import { ApiError } from '#utils/api-error.js';
+import { sectionQuestionLimits } from './section-question-limits.js';
 
 /**
  * The one place that decides a question's marks inside a paper. Grading,
@@ -24,13 +25,13 @@ export function resolveMarks(scheme, section, entry, paper) {
  * store. Values that belong to the other scheme are dropped rather than kept
  * dormant, so switching schemes later cannot resurrect stale numbers.
  */
-export function normalizePaperMarking({
-  markingScheme,
-  sections,
-  marksPerQuestion,
-  negativeMarksPerQuestion = 0,
-}) {
+export function normalizePaperMarking(
+  { markingScheme, sections, marksPerQuestion, negativeMarksPerQuestion = 0 },
+  { existingSections = [], subjectQuestionTargets } = {},
+) {
   const issues = [];
+  const limitIssues = [];
+  const limits = sectionQuestionLimits(sections, subjectQuestionTargets, existingSections);
   const bySection = markingScheme === MARKING_SCHEMES.SECTION;
 
   const whole = markingScheme === MARKING_SCHEMES.PAPER;
@@ -40,10 +41,18 @@ export function normalizePaperMarking({
     issues.push({ field: 'negativeMarksPerQuestion', message: 'Penalty exceeds awarded marks' });
   }
   const normalized = sections.map((section, sectionIndex) => {
+    const questionLimit = limits[sectionIndex];
+    if (section.questions.length > questionLimit) {
+      limitIssues.push({
+        field: `sections.${sectionIndex}.questionLimit`,
+        message: `This section can hold up to ${questionLimit} questions`,
+      });
+    }
     const base = {
       ...(section.id ? { id: section.id } : {}),
       title: section.title,
       instructions: section.instructions,
+      questionLimit,
     };
 
     if (whole) {
@@ -104,6 +113,12 @@ export function normalizePaperMarking({
     };
   });
 
+  if (limitIssues.length > 0) {
+    throw ApiError.unprocessable('A section exceeds its question limit', {
+      code: 'SECTION_QUESTION_LIMIT_REACHED',
+      details: limitIssues,
+    });
+  }
   if (issues.length > 0) {
     throw ApiError.unprocessable('Some marks are missing or invalid', {
       code: 'INVALID_MARKING',

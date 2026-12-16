@@ -27,6 +27,7 @@ export const Plan = model(
       ...planFields,
       name: { type: String, required: true, unique: true },
       available: { type: Boolean, default: true },
+      monthlyAiQuestionLimit: { type: Number, min: 0, max: 1_000_000 },
       audience: {
         type: String,
         enum: ['organisation', 'individual'],
@@ -69,6 +70,20 @@ export const Organisation = model(
       enabled: { type: Boolean, default: true },
       subscription: { type: subscription, required: true },
       meterVersion: { type: Number, default: 0 },
+      monthlyAiQuestionLimit: { type: Number, default: null, min: 0 },
+      learningThresholds: {
+        strong: { type: Number, min: 0, max: 100 },
+        proficient: { type: Number, min: 0, max: 100 },
+        developing: { type: Number, min: 0, max: 100 },
+        completion: { type: Number, min: 0, max: 100 },
+        minQuestions: { type: Number, min: 1 },
+        minPapers: { type: Number, min: 1 },
+      },
+      learningRelease: { type: Number, min: 1, max: 4, default: 3 },
+      learningSkipThreshold: { type: Number, min: 1, max: 100, default: 30 },
+      /** Default pass mark (percent of total marks) for papers without their own. */
+      defaultPassPercent: { type: Number, min: 0, max: 100, default: 40 },
+      generationQuotaVersion: { type: Number, default: 0, select: false },
     },
     { timestamps: true },
   ),

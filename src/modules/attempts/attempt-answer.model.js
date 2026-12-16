@@ -19,6 +19,9 @@ const attemptAnswerSchema = new Schema(
     savedAt: { type: Date, required: true },
     version: { type: Number, default: 1 }, // optimistic concurrency on flush
 
+    answered: Boolean,
+    outcome: String,
+    timeSpentSeconds: Number,
     awardedMarks: { type: Number },
     isCorrect: { type: Boolean },
   },

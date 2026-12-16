@@ -18,7 +18,9 @@ import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.j
 import { Result } from '#modules/reports/result.model.js';
 import {
   combineSubjectPerformance,
+  combineTopicPerformance,
   subjectPerformanceForPaper,
+  topicPerformanceForPaper,
 } from '#modules/reports/subject-performance.js';
 import { User } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
@@ -260,6 +262,7 @@ export async function getAttemptResult(attemptId, user) {
       };
     });
   const subjectPerformance = subjectPerformanceForPaper(snapshot?.paper, answers);
+  const topicPerformance = topicPerformanceForPaper(snapshot?.paper, answers);
 
   return {
     ...serializeResultRow(result.toObject ? result.toObject() : result),
@@ -279,6 +282,7 @@ export async function getAttemptResult(attemptId, user) {
         }
       : {}),
     subjectPerformance,
+    topicPerformance,
     items,
   };
 }
@@ -505,9 +509,7 @@ export async function listStudentResults(user) {
 
   const items = await listPublishedAttemptRows(user.id);
   const scored = items.filter((row) => row.percent != null);
-  const cumulativeSubjectPerformance = await loadCumulativeSubjectPerformance(user.id, {
-    publishedOnly: true,
-  });
+  const cumulative = await loadCumulativePerformance(user.id, { publishedOnly: true });
   const avgPercent =
     scored.length > 0
       ? Number((scored.reduce((sum, row) => sum + row.percent, 0) / scored.length).toFixed(1))
@@ -521,7 +523,8 @@ export async function listStudentResults(user) {
       bestPercent: scored.length ? Math.max(...scored.map((row) => row.percent)) : 0,
       exams: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.EXAM).length,
       mocks: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.MOCK_EXAM).length,
-      subjectPerformance: cumulativeSubjectPerformance,
+      subjectPerformance: cumulative.subjects,
+      topicPerformance: cumulative.topics,
     },
   };
 }
@@ -548,6 +551,7 @@ export async function listPublishedAttemptRows(studentId, options) {
       wrongCount: showScore ? row.wrongCount : null,
       unansweredCount: showScore ? row.unansweredCount : null,
       subjectPerformance: showScore ? row.subjectPerformance : [],
+      topicPerformance: showScore ? row.topicPerformance : [],
       isPublished: row.isPublished,
       gradedAt: row.gradedAt,
       publishedAt: row.isPublished ? row.publishedAt : null,
@@ -569,10 +573,11 @@ export async function listStudentAttemptHistory(studentId, { filter, page = 1, l
   }
 
   const historyItems = await listAttemptHistoryItems(student._id, { filter, page, limit });
-  const cumulativeSubjectPerformance = await loadCumulativeSubjectPerformance(student._id);
+  const cumulative = await loadCumulativePerformance(student._id);
   const items = historyItems.map((row) => ({
     ...row,
     subjectPerformance: row.status === ATTEMPT_STATUS.GRADED ? row.subjectPerformance : [],
+    topicPerformance: row.status === ATTEMPT_STATUS.GRADED ? row.topicPerformance : [],
   }));
   const graded = items.filter((row) => row.status === ATTEMPT_STATUS.GRADED && row.percent != null);
   const avgPercent =
@@ -592,7 +597,8 @@ export async function listStudentAttemptHistory(studentId, { filter, page = 1, l
       bestPercent: graded.length ? Math.max(...graded.map((row) => row.percent)) : 0,
       exams: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.EXAM).length,
       mocks: items.filter((row) => row.sourceType === ATTEMPT_SOURCE.MOCK_EXAM).length,
-      subjectPerformance: cumulativeSubjectPerformance,
+      subjectPerformance: cumulative.subjects,
+      topicPerformance: cumulative.topics,
     },
   };
 }
@@ -696,6 +702,10 @@ async function listAttemptHistoryItems(studentId, { filter, page = 1, limit = 20
         attempt.status === ATTEMPT_STATUS.GRADED
           ? subjectPerformanceForPaper(snapshot?.paper, answersByAttempt.get(String(attempt._id)))
           : [],
+      topicPerformance:
+        attempt.status === ATTEMPT_STATUS.GRADED
+          ? topicPerformanceForPaper(snapshot?.paper, answersByAttempt.get(String(attempt._id)))
+          : [],
       isPublished: result ? Boolean(result.isPublished) : false,
       integrityWarningCount: attempt.integrityWarningCount ?? 0,
       integrityLogs: (attempt.integrityLogs ?? []).map((entry) => ({
@@ -709,14 +719,17 @@ async function listAttemptHistoryItems(studentId, { filter, page = 1, limit = 20
   });
 }
 
-export async function loadCumulativeSubjectPerformance(
-  studentId,
-  { publishedOnly = false, filter } = {},
-) {
+export async function loadCumulativeSubjectPerformance(studentId, options) {
+  return (await loadCumulativePerformance(studentId, options)).subjects;
+}
+
+/** Lifetime subject and topic/subtopic totals across a student's graded attempts. */
+export async function loadCumulativePerformance(studentId, { publishedOnly = false, filter } = {}) {
+  const empty = { subjects: [], topics: [] };
   const attempts = await ExamAttempt.find({ ...filter, studentId, status: ATTEMPT_STATUS.GRADED })
     .select('_id examId mockExamId snapshotVersion sourceType')
     .lean();
-  if (!attempts.length) return [];
+  if (!attempts.length) return empty;
 
   let eligibleAttempts = attempts;
   if (publishedOnly) {
@@ -729,7 +742,7 @@ export async function loadCumulativeSubjectPerformance(
     const publishedIds = new Set(published.map((result) => String(result.attemptId)));
     eligibleAttempts = attempts.filter((attempt) => publishedIds.has(String(attempt._id)));
   }
-  if (!eligibleAttempts.length) return [];
+  if (!eligibleAttempts.length) return empty;
 
   const examPairs = eligibleAttempts
     .filter((attempt) => attempt.examId && attempt.snapshotVersion)
@@ -764,20 +777,21 @@ export async function loadCumulativeSubjectPerformance(
     answersByAttempt.set(key, rows);
   }
 
-  return combineSubjectPerformance(
-    eligibleAttempts.map((attempt) => {
-      const isMock = attempt.sourceType === ATTEMPT_SOURCE.MOCK_EXAM || Boolean(attempt.mockExamId);
-      const snapshot = snapshots.get(
-        `${isMock ? 'mock' : 'exam'}:${isMock ? attempt.mockExamId : attempt.examId}:${attempt.snapshotVersion}`,
-      );
-      return {
-        subjectPerformance: subjectPerformanceForPaper(
-          snapshot?.paper,
-          answersByAttempt.get(String(attempt._id)),
-        ),
-      };
-    }),
-  );
+  const perAttempt = eligibleAttempts.map((attempt) => {
+    const isMock = attempt.sourceType === ATTEMPT_SOURCE.MOCK_EXAM || Boolean(attempt.mockExamId);
+    const snapshot = snapshots.get(
+      `${isMock ? 'mock' : 'exam'}:${isMock ? attempt.mockExamId : attempt.examId}:${attempt.snapshotVersion}`,
+    );
+    const rows = answersByAttempt.get(String(attempt._id));
+    return {
+      subjectPerformance: subjectPerformanceForPaper(snapshot?.paper, rows),
+      topicPerformance: topicPerformanceForPaper(snapshot?.paper, rows),
+    };
+  });
+  return {
+    subjects: combineSubjectPerformance(perAttempt),
+    topics: combineTopicPerformance(perAttempt),
+  };
 }
 
 /**

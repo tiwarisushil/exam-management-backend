@@ -25,11 +25,14 @@ export const join = asyncHandler(async (req, res) =>
 );
 
 export const create = asyncHandler(async (req, res) =>
-  sendCreated(res, await subjectService.createSubject(req.body)),
+  sendCreated(res, await subjectService.createSubject(req.body, req.subjectThumbnail)),
 );
 
 export const update = asyncHandler(async (req, res) =>
-  sendSuccess(res, await subjectService.updateSubject(req.params.id, req.body)),
+  sendSuccess(
+    res,
+    await subjectService.updateSubject(req.params.id, req.body, req.subjectThumbnail),
+  ),
 );
 
 /** Moves the subject to the recycle bin. To archive instead, PATCH "isActive": false. */

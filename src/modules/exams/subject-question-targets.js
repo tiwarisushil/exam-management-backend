@@ -1,12 +1,19 @@
 import { Schema } from 'mongoose';
 import { z } from 'zod';
+import { MAX_PAPER_QUESTIONS } from '#config/constants.js';
 import { ApiError } from '#utils/api-error.js';
 import { objectIdSchema } from '#utils/validators.js';
 
 const targetSchema = new Schema(
   {
     subjectId: { type: Schema.Types.ObjectId, required: true },
-    count: { type: Number, required: true, min: 1, max: 10000, validate: Number.isInteger },
+    count: {
+      type: Number,
+      required: true,
+      min: 1,
+      max: MAX_PAPER_QUESTIONS,
+      validate: Number.isInteger,
+    },
   },
   { _id: false },
 );
@@ -17,7 +24,7 @@ export const subjectQuestionTargetsInput = z
   .array(
     z.object({
       subjectId: objectIdSchema,
-      count: z.number().int().min(1).max(10000),
+      count: z.number().int().min(1).max(MAX_PAPER_QUESTIONS),
     }),
   )
   .min(1)
@@ -39,7 +46,7 @@ export function assertSubjectQuestionTargets(subjectIds, targets) {
       code: 'INVALID_SUBJECT_QUESTION_TARGETS',
     });
   }
-  if (targets.reduce((sum, { count }) => sum + count, 0) > 10000) {
+  if (targets.reduce((sum, { count }) => sum + count, 0) > MAX_PAPER_QUESTIONS) {
     throw ApiError.badRequest('A paper can have at most 10,000 questions', {
       code: 'INVALID_SUBJECT_QUESTION_TARGETS',
     });

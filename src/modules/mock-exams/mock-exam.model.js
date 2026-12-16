@@ -1,8 +1,10 @@
+import { curriculumTargetsField } from '#modules/exams/blueprint.js';
+import { printHeaderField } from '#modules/exams/print-header.js';
 import { subjectQuestionTargetsField } from '#modules/exams/subject-question-targets.js';
 import { Schema } from 'mongoose';
 import { tenantModel } from '#modules/organisations/tenant-model.js';
 
-import { EXAM_STATUS, MARKING_SCHEMES } from '#config/constants.js';
+import { EXAM_STATUS, MARKING_SCHEMES, MAX_SECTION_QUESTIONS } from '#config/constants.js';
 import { baseSchemaOptions, toJsonPlugin } from '#utils/mongoose-plugins.js';
 import { softDeletePlugin } from '#utils/soft-delete.js';
 
@@ -24,6 +26,7 @@ const settingsSchema = new Schema(
 const sectionSchema = new Schema({
   title: { type: String, required: true, trim: true, maxlength: 120 },
   instructions: { type: String, trim: true, maxlength: 1000 },
+  questionLimit: { type: Number, min: 1, max: MAX_SECTION_QUESTIONS, validate: Number.isInteger },
   marksPerQuestion: { type: Number, min: 0, max: 100, default: 1 },
   negativeMarksPerQuestion: { type: Number, min: 0, max: 100, default: 0 },
 });
@@ -48,6 +51,7 @@ const mockExamSchema = new Schema(
     ownerId: { type: Schema.Types.ObjectId, ref: 'User', immutable: true },
     generationRequestId: { type: String, immutable: true, select: false },
     generationSignature: { type: String, immutable: true, select: false },
+    generationOrganisationId: { type: Schema.Types.ObjectId, immutable: true },
     planIds: [{ type: Schema.Types.ObjectId, ref: 'Plan' }],
     price: {
       type: new Schema(
@@ -68,9 +72,11 @@ const mockExamSchema = new Schema(
       boardIds: [Schema.Types.ObjectId],
     },
     description: { type: String, trim: true, maxlength: 20000 },
+    printHeader: printHeaderField,
     boardIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Board' }], default: undefined },
     boardId: { type: Schema.Types.ObjectId, ref: 'Board', default: null },
     subjectIds: [{ type: Schema.Types.ObjectId, ref: 'Subject' }],
+    curriculumTargets: curriculumTargetsField,
     subjectQuestionTargets: subjectQuestionTargetsField,
     classIds: [{ type: Schema.Types.ObjectId, ref: 'SchoolClass' }],
 
@@ -87,6 +93,8 @@ const mockExamSchema = new Schema(
     sections: { type: [sectionSchema], default: [] },
     questions: { type: [paperQuestionSchema], default: [] },
     totalMarks: { type: Number, min: 0, default: 0 },
+    /** Pass mark as a percentage of total marks. Null uses the organisation default. */
+    passPercent: { type: Number, min: 0, max: 100, default: null },
 
     status: {
       type: String,
@@ -106,7 +114,7 @@ const mockExamSchema = new Schema(
   baseSchemaOptions,
 );
 
-toJsonPlugin(mockExamSchema);
+toJsonPlugin(mockExamSchema, { hide: ['generationOrganisationId'] });
 mockExamSchema.get('toJSON').schemaFieldsOnly = true;
 mockExamSchema.plugin(softDeletePlugin);
 

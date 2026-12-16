@@ -7,7 +7,7 @@ import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { Result } from '#modules/reports/result.model.js';
 import {
   listPublishedAttemptRows,
-  loadCumulativeSubjectPerformance,
+  loadCumulativePerformance,
 } from '#modules/reports/report.service.js';
 import { DATE_FIELDS, dateMatch, withDateRange } from '#utils/date-range.js';
 import { paginationQuerySchema } from '#utils/pagination.js';
@@ -146,10 +146,10 @@ async function getPerformance(userId, query, paperFilter) {
     ...paperFilter,
     ...dateMatch(query, DATE_FIELDS.attempts),
   };
-  const [data, items, subjects] = await Promise.all([
+  const [data, items, cumulative] = await Promise.all([
     performanceTotals(studentId, filter),
     listPublishedAttemptRows(studentId, { filter, page: query.page, limit: query.limit }),
-    loadCumulativeSubjectPerformance(studentId, { filter, publishedOnly: true }),
+    loadCumulativePerformance(studentId, { filter, publishedOnly: true }),
   ]);
 
   const papers = data.retakes.length
@@ -179,7 +179,8 @@ async function getPerformance(userId, query, paperFilter) {
       ...row,
       title: titles.get(String(row._id)) ?? 'Unavailable mock',
     })),
-    subjects,
+    subjects: cumulative.subjects,
+    topics: cumulative.topics,
     items,
   };
 }

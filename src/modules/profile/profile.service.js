@@ -1,7 +1,7 @@
 import { ROLES } from '#config/constants.js';
 import { permissionsForRole } from '#config/permissions.js';
 import { Subject } from '#modules/subjects/subject.model.js';
-import { User, USER_STATUS } from '#modules/users/user.model.js';
+import { TEACHER_SELECTION, User, USER_STATUS } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
 
 export async function getProfile(userId) {
@@ -41,6 +41,7 @@ export async function listMySubjects(user) {
 
 async function loadActiveUser(userId) {
   const user = await User.findById(userId)
+    .select(TEACHER_SELECTION)
     .populate('subjects', 'code name')
     .populate('classes', 'code name');
 

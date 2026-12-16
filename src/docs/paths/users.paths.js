@@ -47,7 +47,7 @@ export const userPaths = {
       tags: [TAG],
       summary: 'Create a user',
       description:
-        'Same rules as `POST /auth/register`. Teacher subjects must exist and be active. A student can have classes and an optional batch.',
+        'Same rules as `POST /auth/register`. Teacher subjects must exist and be active. Only teachers can have a phone, designation, qualifications, experienceYears and photo. A student can have classes and an optional batch.',
       requestBody: jsonBody(createUserSchema, {
         example: {
           fullName: 'Ravi Kumar',
@@ -85,6 +85,7 @@ export const userPaths = {
         'Any change to credentials, role, subject scope or status revokes every refresh',
         'session for that user. Admins cannot demote or disable their own account',
         '(`SELF_LOCKOUT`).',
+        'Send null to clear an optional teacher detail. Omitted fields stay unchanged.',
       ].join(' '),
       parameters: idParameters,
       requestBody: jsonBody(updateUserSchema, { example: { status: 'disabled' } }),

@@ -47,6 +47,21 @@ Smoke test: `GET http://localhost:4000/api/v1/health/ready` should report
 
 Interactive API docs: <http://localhost:4000/api/v1/docs>.
 
+### AI question generation
+
+Set `OPENAI_API_KEY` on both the API and BullMQ worker, then restart both processes.
+Authors with question-write access can select **Generate with AI** in their question bank.
+After deploying the AI generation filter, run `npm run db:backfill:generated-questions`
+to include questions saved by earlier versions of the generator.
+The API defaults to five submissions per author per minute, configurable with
+`RATE_LIMIT_QUESTION_GENERATION_MAX` and `RATE_LIMIT_WINDOW_MS`.
+
+Text and answer keys use `gpt-6-luna`. Diagrams require configured S3 question storage
+and a worker role that can put and delete objects under `exam-media/questions/`.
+The default image model is `gpt-image-2`. Set
+`OPENAI_IMAGE_MODEL=gpt-image-2.6-flare` on both services before its February 10, 2027
+shutdown. [OpenAI deprecation schedule](https://developers.openai.com/api/docs/deprecations)
+
 Containerization is intentionally left out for now; it can be added when deployment work
 starts (see [deployment and ops](../planning-and-docs/06-deployment-and-ops.md)).
 

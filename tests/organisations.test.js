@@ -48,10 +48,16 @@ describe('organisation boundaries', () => {
     }
 
     const branding = prefix + '/branding';
-    const upload = () => request(app).post(branding + '/logo').type('application/octet-stream').send(logo);
+    const upload = () =>
+      request(app)
+        .post(branding + '/logo')
+        .type('application/octet-stream')
+        .send(logo);
     const adminAuth = await bearer(admin);
     await upload().expect(401);
-    await upload().set(await bearer(student)).expect(403);
+    await upload()
+      .set(await bearer(student))
+      .expect(403);
     assert.equal(put.mock.callCount(), 0);
 
     const response = await upload().set(adminAuth).expect(201);
@@ -74,7 +80,10 @@ describe('organisation boundaries', () => {
       subscription: school.subscription,
     });
     async function bearer({ email, password }) {
-      const { body } = await request(app).post(prefix + '/auth/login').send({ email, password }).expect(200);
+      const { body } = await request(app)
+        .post(prefix + '/auth/login')
+        .send({ email, password })
+        .expect(200);
       return { Authorization: 'Bearer ' + body.data.accessToken };
     }
     const adminAuth = await bearer(admin);
@@ -91,16 +100,30 @@ describe('organisation boundaries', () => {
     await request(app).patch(branding).send({ loginPage }).expect(401);
     await request(app).patch(branding).set(studentAuth).send({ loginPage }).expect(403);
     await request(app).patch(otherBranding).set(adminAuth).send({ loginPage }).expect(401);
-    await request(app).patch(branding).set(adminAuth).send({ loginPage: { accentColor: 'red' } }).expect(422);
+    await request(app)
+      .patch(branding)
+      .set(adminAuth)
+      .send({ loginPage: { accentColor: 'red' } })
+      .expect(422);
     assert.equal((await request(app).get(branding).expect(200)).body.data.loginPage, undefined);
 
     await request(app).patch(branding).set(adminAuth).send({ loginPage }).expect(200);
     assert.deepEqual((await request(app).get(branding).expect(200)).body.data.loginPage, loginPage);
-    assert.equal((await request(app).get(otherBranding).expect(200)).body.data.loginPage, undefined);
+    assert.equal(
+      (await request(app).get(otherBranding).expect(200)).body.data.loginPage,
+      undefined,
+    );
 
-    await request(app).patch(branding).set(adminAuth).send({ loginPage: { title: '' } }).expect(200);
+    await request(app)
+      .patch(branding)
+      .set(adminAuth)
+      .send({ loginPage: { title: '' } })
+      .expect(200);
     await request(app).patch(branding).set(adminAuth).send({ tagline: 'A new term' }).expect(200);
-    assert.deepEqual((await request(app).get(branding).expect(200)).body.data.loginPage, { ...loginPage, title: '' });
+    assert.deepEqual((await request(app).get(branding).expect(200)).body.data.loginPage, {
+      ...loginPage,
+      title: '',
+    });
   });
 
   it('provisions custom limits, externally settled prices and admin-selected expiry dates', async () => {
@@ -287,7 +310,8 @@ describe('organisation boundaries', () => {
     await request(app)
       .post(other + '/auth/register-student')
       .send(student)
-      .expect(401);
+      .expect(404)
+      .expect(({ body }) => assert.equal(body.error.code, 'ROUTE_NOT_FOUND'));
     await request(app)
       .post(other + '/users')
       .send(student)
@@ -463,7 +487,10 @@ describe('organisation boundaries', () => {
       .post(root + '/saas/register')
       .send(signup)
       .expect(404);
-    await request(app).post(platform + '/organisations').send(signup).expect(401);
+    await request(app)
+      .post(platform + '/organisations')
+      .send(signup)
+      .expect(401);
     assert.equal(await Organisation.exists({ slug: signup.slug }), null);
     const signupResponse = await request(app)
       .post(platform + '/organisations')

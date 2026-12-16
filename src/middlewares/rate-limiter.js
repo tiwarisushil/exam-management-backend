@@ -9,7 +9,7 @@ import { ApiError } from '#utils/api-error.js';
  * Separate budgets per traffic class so admin/content traffic can never starve
  * exam-day runtime traffic (planning-and-docs/01 + /05, rule 4).
  */
-function createLimiter({ name, max }) {
+function createLimiter({ name, max, passOnStoreError = true }) {
   // Tests run without Redis; constructing the store would open a connection.
   if (config.isTest) return (_req, _res, next) => next();
 
@@ -18,9 +18,7 @@ function createLimiter({ name, max }) {
     limit: max,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
-    // If Redis is briefly unavailable, let requests through instead of failing
-    // every request. The limiter protects the API; it must not take it down.
-    passOnStoreError: true,
+    passOnStoreError,
     keyGenerator: (req) => (req.user?.id ? `user:${req.user.id}` : `ip:${ipKeyGenerator(req.ip)}`),
     store: new RedisStore({
       prefix: `${config.redis.keyPrefix}rl:${name}:`,
@@ -36,6 +34,12 @@ export const authLimiter = createLimiter({ name: 'auth', max: config.rateLimit.a
 
 /** Admin, question bank, exam builder and reporting routes. */
 export const contentLimiter = createLimiter({ name: 'content', max: config.rateLimit.content });
+
+export const questionGenerationLimiter = createLimiter({
+  name: 'question generation',
+  max: config.rateLimit.questionGeneration,
+  passOnStoreError: false,
+});
 
 /** Exam runtime: generous, it carries autosave traffic for ~20k students. */
 export const runtimeLimiter = createLimiter({ name: 'runtime', max: config.rateLimit.runtime });

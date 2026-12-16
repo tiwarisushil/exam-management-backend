@@ -25,6 +25,7 @@ import {
 import { ExamSnapshot } from '#modules/exams/exam-snapshot.model.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import { normalizePaperMarking, totalMarksOf } from '#modules/exams/marking.js';
+import { sectionQuestionLimits } from '#modules/exams/section-question-limits.js';
 import { purgePaperQuestionSnapshots } from '#modules/exams/paper-questions.service.js';
 import { transaction } from '#utils/transaction.js';
 import { ApiError } from '#utils/api-error.js';
@@ -85,6 +86,8 @@ export async function createExam(payload, user) {
   await assertClassesUsable(payload.classIds);
   const boardIds = await assertBoardsUsable(selectedBoardIds(payload));
   assertDurationFits(payload);
+  const sections = payload.sections?.length ? payload.sections : [{ title: 'Section A' }];
+  const limits = sectionQuestionLimits(sections, payload.subjectQuestionTargets);
 
   const exam = await Exam.create({
     ...payload,
@@ -92,14 +95,15 @@ export async function createExam(payload, user) {
     boardId: null,
     // Keep marking rules selected during creation; start with empty sections for the builder.
     markingScheme: payload.markingScheme ?? MARKING_SCHEMES.PAPER,
-    marksPerQuestion: payload.markingScheme === MARKING_SCHEMES.PAPER
-      ? payload.marksPerQuestion ?? 1
-      : undefined,
-    negativeMarksPerQuestion: payload.markingScheme === MARKING_SCHEMES.PAPER
-      ? payload.negativeMarksPerQuestion ?? 0
-      : undefined,
-    sections: (payload.sections?.length ? payload.sections : [{ title: 'Section A' }]).map((section) => ({
+    marksPerQuestion:
+      payload.markingScheme === MARKING_SCHEMES.PAPER ? (payload.marksPerQuestion ?? 1) : undefined,
+    negativeMarksPerQuestion:
+      payload.markingScheme === MARKING_SCHEMES.PAPER
+        ? (payload.negativeMarksPerQuestion ?? 0)
+        : undefined,
+    sections: sections.map((section, index) => ({
       title: section.title,
+      questionLimit: limits[index],
       marksPerQuestion: section.marksPerQuestion ?? 1,
       negativeMarksPerQuestion: section.negativeMarksPerQuestion ?? 0,
       questions: [],
@@ -119,6 +123,8 @@ export async function updateExam(id, payload, user) {
     payload.subjectIds ?? exam.subjectIds,
     payload.subjectQuestionTargets ?? exam.subjectQuestionTargets,
   );
+  if (payload.subjectQuestionTargets)
+    sectionQuestionLimits(exam.sections, payload.subjectQuestionTargets);
 
   if (payload.subjectIds) {
     await assertSubjectsUsable(payload.subjectIds);
@@ -162,7 +168,10 @@ export async function setPaper(id, payload, user) {
     const exam = await loadExam(id);
     assertEditable(exam);
 
-    const sections = normalizePaperMarking(payload);
+    const sections = normalizePaperMarking(payload, {
+      existingSections: exam.sections,
+      subjectQuestionTargets: exam.subjectQuestionTargets,
+    });
 
     const entries = sections.flatMap((section) => section.questions);
     // Keep existing section ids so the client can refer back to them.
@@ -171,6 +180,7 @@ export async function setPaper(id, payload, user) {
       _id: section.id && existing.has(section.id) ? section.id : new Types.ObjectId(),
       title: section.title,
       instructions: section.instructions,
+      questionLimit: section.questionLimit,
       marksPerQuestion: section.marksPerQuestion ?? 0,
       negativeMarksPerQuestion: section.negativeMarksPerQuestion ?? 0,
     }));
@@ -193,6 +203,7 @@ export async function setPaper(id, payload, user) {
           : {}),
       })),
     );
+    if(payload.curriculumTargets) exam.curriculumTargets=payload.curriculumTargets;
     exam.totalMarks = totalMarksOf(exam.markingScheme, exam.sections, exam.questions, exam);
     exam.updatedBy = user.id;
     await exam.save();

@@ -20,7 +20,7 @@ const optionSchema = z.object({
   image: mediaItemSchema.optional(),
 });
 
-const difficultySchema = z.enum(['easy', 'medium', 'hard']);
+export const difficultySchema = z.enum(['easy', 'medium', 'hard']);
 const explanationSchema = z
   .object({
     text: z.string().trim().max(4000).optional(),
@@ -47,6 +47,8 @@ const baseQuestion = {
   subjectId: objectIdSchema,
   classIds: classIdsSchema,
   boardIds: boardIdsSchema,
+  primaryTopicId: objectIdSchema.optional(),
+  primarySubtopicId: objectIdSchema.nullable().optional(),
   topicIds: topicIdsSchema,
   stem: z.string().trim().max(20_000).default(''),
   media: z.array(mediaItemSchema).max(MAX_STEM_IMAGES).default([]),
@@ -96,6 +98,8 @@ export const updateQuestionSchema = z
   .object({
     classIds: classIdsSchema,
     boardIds: boardIdsSchema,
+    primaryTopicId: objectIdSchema.optional(),
+    primarySubtopicId: objectIdSchema.nullable().optional(),
     topicIds: topicIdsSchema,
     stem: z.string().trim().max(20_000),
     media: z.array(mediaItemSchema).max(MAX_STEM_IMAGES),
@@ -119,29 +123,38 @@ const booleanQuery = z
   .transform((value) => value === 'true')
   .optional();
 
+const questionIdsQuery = z
+  .string()
+  .max(749)
+  .transform((value) => value.split(','))
+  .pipe(z.array(objectIdSchema).min(1).max(30));
+
 export const listQuestionsQuerySchema = withDateRange(
   paginationQuerySchema.extend({
     sort: sortSchema(['createdAt', 'updatedAt', 'difficulty', 'type']),
     subjectId: objectIdSchema.optional(),
     boardId: objectIdSchema.optional(),
-    boardIds: z
-      .string()
-      .max(749)
-      .transform((value) => value.split(','))
-      .pipe(z.array(objectIdSchema).min(1).max(30))
-      .optional(),
+    boardIds: questionIdsQuery.optional(),
     classId: objectIdSchema.optional(),
     topicId: objectIdSchema.optional(),
     type: z.enum(QUESTION_TYPE_VALUES).optional(),
     difficulty: difficultySchema.optional(),
     tag: z.string().trim().max(40).optional(),
     isActive: booleanQuery,
+    unclassified: booleanQuery,
     onlyMine: booleanQuery,
+    aiGenerated: booleanQuery,
     hasImages: booleanQuery,
     search: z.string().trim().max(200).optional(),
   }),
   DATE_FIELDS.questions,
 );
+
+export const listCombinedQuestionsQuerySchema = listQuestionsQuerySchema.safeExtend({
+  localSubjectIds: questionIdsQuery.optional(),
+  localClassIds: questionIdsQuery.optional(),
+  globalBoardIds: z.union([questionIdsQuery, z.literal('none').transform(() => [])]).optional(),
+});
 
 export const questionStatsQuerySchema = z.object({
   subjectId: objectIdSchema.optional(),

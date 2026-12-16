@@ -13,7 +13,7 @@ import { asyncHandler } from '#utils/async-handler.js';
 
 export const mediaRouter = Router();
 
-/** Stable media URLs redirect to temporary signed S3 downloads. */
+/** Stable question image URLs serve S3 images with the API's CORS headers. */
 export const mediaFilesRouter = config.media.enabled ? mediaFiles('questions') : null;
 
 mediaRouter.use(authenticate, requirePermissions(PERMISSIONS.QUESTION_WRITE));

@@ -6,12 +6,21 @@ import {
   individualOtpRequestSchema,
   registrationSchema,
 } from '#modules/individuals/individual.routes.js';
-import { practiceSchema } from '#modules/individuals/individual-practice.service.js';
+import {
+  aiPracticeSchema,
+  practiceSchema,
+} from '#modules/individuals/individual-practice.service.js';
 import {
   organisationMockAudienceSchema,
   platformMockMetadataSchema,
 } from '#modules/mock-exams/mock-exam-metadata.js';
-import { jsonBody } from '#docs/zod-openapi.js';
+import { jsonBody, queryParams } from '#docs/zod-openapi.js';
+import { commonErrors, listResponse, successResponse } from '#docs/components/responses.js';
+import { paginationQuerySchema } from '#utils/pagination.js';
+import {
+  randomPaperQuestionsSchema,
+  randomPaperTopicCountsSchema,
+} from '#modules/exams/exam.validation.js';
 import {
   organisationBrandingUpdate,
   creation,
@@ -25,12 +34,57 @@ import {
 } from '#modules/auth/auth.validation.js';
 import {
   createMockExamSchema,
+  mockResultsExportQuerySchema,
+  mockResultsQuerySchema,
+  generateMockExamSchema,
+  regenerateMockQuestionSchema,
   updateMockExamSchema,
   setMockExamPaperSchema,
   landingVisibilitySchema,
 } from '#modules/mock-exams/mock-exam.validation.js';
 
+import { registrationSchema as directRegistration } from '#modules/attempts/direct-exam.routes.js';
+import { bulkCreateStudentsSchema } from '#modules/users/user.validation.js';
+import { audienceGroupsSchema } from '#modules/exams/paper-audience.js';
+import {
+  audienceBanSchema,
+  audienceBulkBanSchema,
+} from '#modules/exams/published-audience.service.js';
+
 const entries = [
+  ['post', '/users/bulk-students', 'Create multiple student accounts', bulkCreateStudentsSchema],
+  ['get', '/admin/analytics/score-range', 'List results in a score range'],
+  ['get', '/individual/analytics', 'Read individual learning analytics'],
+  ['get', '/attempts/analytics/mine', 'Read personal attempt analytics'],
+  [
+    'post',
+    '/direct-exams/{token}/verify',
+    'Verify a direct exam candidate',
+    directRegistration,
+    true,
+  ],
+  ...['exams', 'mock-exams'].flatMap((resource) => [
+    [
+      'post',
+      `/${resource}/audience-students`,
+      'Preview students in selected groups',
+      audienceGroupsSchema,
+    ],
+    ['get', `/${resource}/{id}/audience`, 'Read the published paper audience'],
+    [
+      'patch',
+      `/${resource}/{id}/audience/students`,
+      'Ban or reinstate multiple students',
+      audienceBulkBanSchema,
+    ],
+    [
+      'patch',
+      `/${resource}/{id}/audience/students/{studentId}`,
+      'Ban or reinstate one student',
+      audienceBanSchema,
+    ],
+    ['put', `/${resource}/{id}/thumbnail`, 'Replace the paper thumbnail'],
+  ]),
   ['get', '/saas/plans', 'List the public organisation plan catalogue', null, true],
   ['get', '/platform/plans', 'List subscription plans'],
   ['post', '/platform/plans', 'Create a subscription plan', planInput],
@@ -45,7 +99,11 @@ const entries = [
   ['get', '/platform/analytics/dashboard', 'Read platform totals and analytics drill-downs'],
   ['get', '/platform/analytics', 'Read organisation and usage totals'],
   ['post', '/platform/login', 'Sign in as a platform administrator', loginSchema, true],
-  ['get', '/platform/organisations', 'List organisations and assigned subscription plans'],
+  [
+    'get',
+    '/platform/organisations',
+    'List organisations with their plans and monthly AI question quotas',
+  ],
   ['post', '/platform/organisations', 'Create an organisation and its administrator', creation],
   ['post', '/platform/organisations/logo', 'Upload a logo before creating an organisation'],
   [
@@ -54,8 +112,23 @@ const entries = [
     'Upload an organisation logo as a platform administrator',
   ],
   ['get', '/platform/organisations/{slug}/billing', 'Read monthly organisation usage'],
+  [
+    'get',
+    '/platform/organisations/{slug}/generation-quota',
+    'Read the monthly AI question allowance and usage',
+  ],
+  [
+    'get',
+    '/platform/organisations/{slug}/generation-usage',
+    'List completed AI question generation by timestamp, question count and source',
+  ],
   ['get', '/branding', 'Read public login branding', null, true],
-  ['patch', '/branding', 'Edit organisation branding and sign-in page settings', organisationBrandingUpdate],
+  [
+    'patch',
+    '/branding',
+    'Edit organisation branding and sign-in page settings',
+    organisationBrandingUpdate,
+  ],
   ['post', '/branding/logo', 'Upload a logo as an organisation administrator'],
   ['get', '/billing', 'Read organisation billing'],
   ['post', '/auth/forgot-password', 'Request a password reset', forgotPasswordSchema, true],
@@ -68,19 +141,50 @@ const entries = [
   ['get', '/exams/{id}/results/export', 'Export exam results'],
   ['get', '/exams/{id}/item-analysis', 'Read exam question statistics'],
   ['get', '/exams/{id}/participation', 'Read exam participation'],
-  ['patch', '/exams/{id}/applications-open', 'Update student application availability'],
   ['get', '/mock-exams/landing', 'List public mock exams', null, true],
   ['get', '/mock-exams', 'List mock exams'],
   ['post', '/mock-exams', 'Create a mock exam', createMockExamSchema],
   ['get', '/mock-exams/{id}', 'Read a mock exam'],
+  [
+    'get',
+    '/mock-exams/{id}/results',
+    'View student scores and batch performance for a teacher’s own mock',
+  ],
+  [
+    'get',
+    '/mock-exams/{id}/results/export',
+    'Get all graded students in one assigned batch for a teacher’s own mock exam download',
+  ],
+  [
+    'get',
+    '/mock-exams/{id}/results/{studentId}',
+    'View a student’s graded attempts on a teacher’s own mock',
+  ],
   ['patch', '/mock-exams/{id}', 'Edit a mock exam', updateMockExamSchema],
   ['delete', '/mock-exams/{id}', 'Remove a mock exam'],
   ['put', '/mock-exams/{id}/paper', 'Set a mock exam paper', setMockExamPaperSchema],
+  [
+    'post',
+    '/mock-exams/{id}/paper/random-topics',
+    'Count eligible mock paper questions by topic',
+    randomPaperTopicCountsSchema,
+  ],
+  [
+    'post',
+    '/mock-exams/{id}/paper/random-questions',
+    'Bulk select questions by topic for a mock exam draft',
+    randomPaperQuestionsSchema,
+  ],
   ['post', '/mock-exams/{id}/publish', 'Publish a mock exam'],
   ['post', '/mock-exams/{id}/unpublish', 'Unpublish a mock exam'],
   ['patch', '/mock-exams/{id}/landing', 'Change public listing', landingVisibilitySchema],
   ['get', '/global-bank/curriculum', 'Read Global bank curriculum filters'],
-  ['get', '/global-bank/questions', 'List active Global questions for paper authoring'],
+  ['get', '/global-bank/questions', 'List active Global questions in an organisation'],
+  [
+    'get',
+    '/global-bank/library/questions/{id}',
+    'Preview an active Global question in the organisation library',
+  ],
   ['get', '/global-bank/questions/{id}', 'Read one Global question with answer key'],
   [
     'patch',
@@ -120,6 +224,14 @@ const entries = [
     individualProfileSchema,
   ],
   ['get', '/individual/practice/topics', 'List practice topics'],
+  ['get', '/individual/practice/ai-mock/status', 'Read Individual AI mock availability'],
+  [
+    'post',
+    '/individual/practice/ai-mock',
+    'Generate an Individual AI mock and save its questions in the Global Question Bank',
+    aiPracticeSchema,
+  ],
+  ['get', '/individual/practice/ai-mock/{jobId}', 'Read Individual AI mock generation progress'],
   ['post', '/individual/practice', 'Generate a private practice mock', practiceSchema],
   ['get', '/individual/practice/{id}/paper', 'Preview an owned practice paper'],
   ['get', '/individual/attempts/catalog', 'List eligible and plan-locked mocks'],
@@ -131,6 +243,12 @@ const entries = [
     accountPlanInput,
   ],
   ['get', '/platform/learning/curriculum', 'List platform curriculum'],
+  [
+    'post',
+    '/platform/learning/mock-exams/{id}/questions/regenerate',
+    'Generate and save a replacement for one question on a draft mock exam as Super Admin',
+    regenerateMockQuestionSchema,
+  ],
   ['get', '/platform/learning/workspace-user', 'Read the current platform administrator profile'],
   ['get', '/platform/learning/plans', 'List Individual plans'],
   ['post', '/platform/learning/plans', 'Create an Individual plan', individualPlanInput],
@@ -153,7 +271,6 @@ const entries = [
   ],
   ['get', '/attempts/catalog', 'Read the exam catalogue'],
   ['get', '/attempts/results/mine', 'Read personal results'],
-  ['post', '/attempts/applications/{examId}', 'Apply to an exam'],
   ['post', '/attempts/mock/{mockExamId}/enrol', 'Enrol in a mock exam'],
   ['post', '/attempts/mock/{mockExamId}/start', 'Start a mock attempt'],
 ];
@@ -167,7 +284,7 @@ export function scopedPaths(existing) {
       tags: ['Organisations'],
       ...(publicAccess && { security: [] }),
       ...(schema && { requestBody: jsonBody(schema) }),
-      ...(path.endsWith('/logo') && {
+      ...((path.endsWith('/logo') || path.endsWith('/thumbnail')) && {
         requestBody: {
           required: true,
           content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } },
@@ -176,6 +293,45 @@ export function scopedPaths(existing) {
       responses: { '2XX': { description: 'Successful response' } },
     };
   }
+  merged['/mock-exams/{id}/results'].get.parameters = queryParams(mockResultsQuerySchema);
+  merged['/mock-exams/{id}/results/export'].get.parameters = queryParams(
+    mockResultsExportQuerySchema,
+  );
+  merged['/mock-exams/{id}/results/{studentId}'].get.parameters =
+    queryParams(paginationQuerySchema);
+  const usageHistory = merged['/platform/organisations/{slug}/generation-usage'].get;
+  usageHistory.parameters = queryParams(paginationQuerySchema);
+  usageHistory.responses = {
+    200: listResponse('Completed AI generation records, newest first.', {
+      type: 'object',
+      required: ['id', 'generatedAt', 'questionCount', 'source'],
+      properties: {
+        id: { type: 'string' },
+        generatedAt: { type: 'string', format: 'date-time', nullable: true },
+        questionCount: { type: 'integer', minimum: 1 },
+        source: { type: 'string', enum: ['question_bank', 'mock_exam', 'unknown'] },
+      },
+    }),
+    ...commonErrors,
+  };
+  merged['/platform/learning/mock-exams/generate'] = {
+    post: {
+      summary: 'Generate a draft mock exam and save its questions to the Global Question Bank',
+      description:
+        'Super Admin only. Supply subjectTopics to generate the complete paper from the exam’s subject targets and selected active topics, with diagrams where needed. When quotaOrganisationId is supplied, each planned question counts against that organisation’s monthly AI quota. Use the returned jobId with the Global question generation status endpoint.',
+      tags: ['Organisations'],
+      requestBody: jsonBody(generateMockExamSchema),
+      responses: {
+        202: successResponse('Generation request accepted.', {
+          type: 'object',
+          required: ['jobId'],
+          properties: { jobId: { type: 'string', format: 'uuid' } },
+        }),
+        ...commonErrors,
+        409: { $ref: '#/components/responses/Conflict' },
+      },
+    },
+  };
   for (const path of ['/individual/auth/otp/request', '/individual/auth/register']) {
     merged[path].post.responses = {
       202: {
@@ -233,6 +389,15 @@ export function scopedPaths(existing) {
     },
   };
   for (const [path, operations] of Object.entries(merged)) {
+    if (path.startsWith('/attempts/{')) {
+      const direct = structuredClone(operations);
+      for (const operation of Object.values(direct)) {
+        operation.summary = 'Direct exam: ' + operation.summary;
+        operation.description =
+          'Requires the direct exam bearer token issued after candidate verification.';
+      }
+      merged[path.replace('/attempts/', '/direct-attempts/')] = direct;
+    }
     const individualAuth = /^\/auth\/(refresh|me|sessions|logout|logout-all)$/.test(path);
     if (individualAuth || /^\/(profile|attempts|notifications)(\/|$)/.test(path)) {
       const individualPath = '/individual' + path;
@@ -247,7 +412,9 @@ export function scopedPaths(existing) {
       path === '/profile/classes' ||
       path === '/profile/subjects' ||
       curriculumMetrics ||
-      (authoring && path !== '/mock-exams/landing')
+      (authoring &&
+        !path.startsWith('/mock-exams/{id}/results') &&
+        !['/mock-exams/landing', '/mock-exams/audience-students'].includes(path))
     ) {
       const platformPath = '/platform/learning' + path;
       merged[platformPath] ??= structuredClone(operations);

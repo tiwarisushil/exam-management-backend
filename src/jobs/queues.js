@@ -26,6 +26,9 @@ function getQueue(name) {
 
 function scopedQueue(name) {
   return {
+    get(jobId) {
+      return getQueue(name).getJob(String(organisationId()) + '-' + jobId);
+    },
     add(job, data, options = {}) {
       const id = String(organisationId());
       return getQueue(name).add(
@@ -42,6 +45,7 @@ function scopedQueue(name) {
 export const answerFlushQueue = () => scopedQueue(QUEUES.ANSWER_FLUSH);
 export const gradingQueue = () => scopedQueue(QUEUES.GRADING);
 export const resultPublishQueue = () => scopedQueue(QUEUES.RESULT_PUBLISH);
+export const questionGenerationQueue = () => scopedQueue(QUEUES.QUESTION_GENERATION);
 
 export async function closeQueues() {
   await Promise.allSettled([...registry.values()].map((queue) => queue.close()));

@@ -8,6 +8,11 @@ import { validate } from '#middlewares/validate.js';
 import { loginSchema } from '#modules/auth/auth.validation.js';
 import { saveLogo } from '#modules/media/s3-storage.js';
 import { User } from '#modules/users/user.model.js';
+import { listOrganisationGenerationUsage } from '#modules/questions/question-generation.history.js';
+import {
+  addOrganisationGenerationQuotas,
+  getOrganisationGenerationQuota,
+} from '#modules/questions/question-generation.quota.js';
 import { ApiError } from '#utils/api-error.js';
 import { paginationMeta, sendSuccess, sendCreated } from '#utils/api-response.js';
 import { paginationQuerySchema, toMongoPagination } from '#utils/pagination.js';
@@ -34,7 +39,7 @@ const publicBrandingFields = publicFields + ' loginPage';
 async function findOrganisation(slugValue) {
   if (!slug.safeParse(slugValue).success) throw ApiError.notFound('Organisation not found');
   const org = await Organisation.findOne({ slug: slugValue })
-    .select('slug enabled subscription.expiresOn')
+    .select('slug enabled subscription.expiresOn learningRelease learningSkipThreshold learningThresholds defaultPassPercent')
     .lean();
   if (!org) throw ApiError.notFound('Organisation not found');
   return org;
@@ -81,9 +86,7 @@ function snapshot(plan, customTerms) {
 async function provision({ owner, planId, customTerms, ...fields }) {
   const passwordHash = await hashPassword(owner.password);
   await transaction(async () => {
-    const plan =
-      planId &&
-      (await Plan.findOne({ _id: planId, ...organisationPlans }));
+    const plan = planId && (await Plan.findOne({ _id: planId, ...organisationPlans }));
     if (planId && !plan) throw ApiError.badRequest('Select a plan that is available');
     if (!plan) throw ApiError.badRequest('Select a subscription plan');
     const org = await Organisation.create({
@@ -193,12 +196,15 @@ platformRouter.post(
 platformRouter.get(
   '/organisations',
   validate({
-    query: withDateRange(z.object({
-      page: paginationQuerySchema.shape.page.removeDefault().optional(),
-      limit: paginationQuerySchema.shape.limit.removeDefault().optional(),
-      after: slug.optional(),
-      search: z.string().trim().max(120).optional(),
-    }), DATE_FIELDS.created),
+    query: withDateRange(
+      z.object({
+        page: paginationQuerySchema.shape.page.removeDefault().optional(),
+        limit: paginationQuerySchema.shape.limit.removeDefault().optional(),
+        after: slug.optional(),
+        search: z.string().trim().max(120).optional(),
+      }),
+      DATE_FIELDS.created,
+    ),
   }),
   async (req, res) => {
     const { page, limit, search } = req.query;
@@ -206,30 +212,51 @@ platformRouter.get(
     if (page !== undefined || limit !== undefined || search) {
       const paging = { page: page ?? 1, limit: limit ?? 20 };
       const { skip } = toMongoPagination(paging);
-      const filter = { ...dates, ...(search && { $or: anyFieldContains(['name', 'slug'], search) }) };
+      const filter = {
+        ...dates,
+        ...(search && { $or: anyFieldContains(['name', 'slug'], search) }),
+      };
       const [items, total] = await Promise.all([
         Organisation.find(filter)
           .sort('slug')
           .skip(skip)
           .limit(paging.limit)
-          .select(publicFields + ' enabled subscription createdAt')
+          .select(publicFields + ' enabled subscription createdAt monthlyAiQuestionLimit')
           .lean(),
         Organisation.countDocuments(filter),
       ]);
-      return sendSuccess(res, items, { meta: paginationMeta({ ...paging, total }) });
+      return sendSuccess(res, await addOrganisationGenerationQuotas(items), {
+        meta: paginationMeta({ ...paging, total }),
+      });
     }
     const filter = { ...dates, ...(req.query.after && { slug: { $gt: req.query.after } }) };
     const rows = await Organisation.find(filter)
       .sort('slug')
       .limit(51)
-      .select(publicFields + ' enabled subscription createdAt')
+      .select(publicFields + ' enabled subscription createdAt monthlyAiQuestionLimit')
       .lean();
     const items = rows.slice(0, 50);
-    return sendSuccess(res, items, { meta: { next: rows.length > 50 ? items.at(-1).slug : null } });
+    return sendSuccess(res, await addOrganisationGenerationQuotas(items), {
+      meta: { next: rows.length > 50 ? items.at(-1).slug : null },
+    });
   },
 );
 platformRouter.post('/organisations', validate({ body: creation }), async (req, res) =>
   sendCreated(res, await provision(req.body)),
+);
+platformRouter.get(
+  '/organisations/:slug/generation-quota',
+  resolveManagedOrganisation,
+  async (req, res) => sendSuccess(res, await getOrganisationGenerationQuota(req.organisation._id)),
+);
+platformRouter.get(
+  '/organisations/:slug/generation-usage',
+  resolveManagedOrganisation,
+  validate({ query: paginationQuerySchema }),
+  async (req, res) => {
+    const { items, total } = await listOrganisationGenerationUsage(req.query);
+    return sendSuccess(res, items, { meta: paginationMeta({ ...req.query, total }) });
+  },
 );
 platformRouter.get('/plans', async (req, res) =>
   sendSuccess(res, await Plan.find(organisationPlans).sort('tier name').select(planFields).lean()),

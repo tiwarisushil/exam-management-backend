@@ -1,3 +1,4 @@
+import { assertCoverage } from '#modules/exams/blueprint.js';
 import { transaction } from '#utils/transaction.js';
 import { recordUsage } from '#modules/organisations/billing.js';
 import { EXAM_STATUS, REDIS_KEYS } from '#config/constants.js';
@@ -103,6 +104,7 @@ export async function publishExam(id, user, thumbnail, audience) {
       negativeMarks,
     };
   });
+  assertCoverage(exam,paper);
   const answerKey = questions.map((question) => ({
     questionId: question._id,
     correctAnswer: question.correctAnswer,

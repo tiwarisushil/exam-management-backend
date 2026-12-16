@@ -1,3 +1,5 @@
+import {blueprintPreview} from '#modules/exams/random-paper-questions.service.js';
+import {blueprintSchema} from '#modules/exams/exam.validation.js';
 import { Router } from 'express';
 import { sendSuccess } from '#utils/api-response.js';
 
@@ -16,11 +18,17 @@ import {
   setPublishedAudienceBans,
 } from '#modules/exams/published-audience.service.js';
 import { parsePublication } from '#modules/exams/paper-publication.middleware.js';
+import { loadExam } from '#modules/exams/exam-rules.js';
+import { printHeaderSchema, savePrintHeader } from '#modules/exams/print-header.js';
 import { parsePaperThumbnail } from '#modules/media/s3-storage.js';
+import { asyncHandler } from '#utils/async-handler.js';
+import { listRandomPaperTopics, selectRandomPaperQuestions } from './random-paper-questions.service.js';
 import {
   createExamSchema,
   idParamSchema,
   listExamsQuerySchema,
+  randomPaperQuestionsSchema,
+  randomPaperTopicCountsSchema,
   setExamAssignmentsSchema,
   setExamPaperSchema,
   updateExamSchema,
@@ -30,6 +38,7 @@ import { listResultsQuerySchema } from '#modules/reports/report.validation.js';
 export const examRouter = Router();
 
 const canManage = requirePermissions(PERMISSIONS.EXAM_MANAGE);
+const canSelectPaperQuestions = requirePermissions(PERMISSIONS.EXAM_MANAGE, PERMISSIONS.QUESTION_READ);
 const canPublish = requirePermissions(PERMISSIONS.EXAM_PUBLISH);
 const canAssign = requirePermissions(PERMISSIONS.EXAM_ASSIGN);
 
@@ -87,11 +96,46 @@ examRouter.patch(
     ),
 );
 
+examRouter.patch(
+  '/:id/print-header',
+  canManage,
+  validate({ params: idParamSchema, body: printHeaderSchema }),
+  asyncHandler(async (req, res) =>
+    sendSuccess(res, await savePrintHeader(await loadExam(req.params.id), req.body, req.user)),
+  ),
+);
+
 examRouter.put(
   '/:id/paper',
   canManage,
   validate({ params: idParamSchema, body: setExamPaperSchema }),
   controller.setPaper,
+);
+
+examRouter
+  .route('/:id/paper/random-topics')
+  .get(
+    canSelectPaperQuestions,
+    validate({ params: idParamSchema }),
+    asyncHandler(async (req, res) => sendSuccess(res, await listRandomPaperTopics(req.params.id))),
+  )
+  .post(
+    canSelectPaperQuestions,
+    validate({ params: idParamSchema, body: randomPaperTopicCountsSchema }),
+    asyncHandler(async (req, res) =>
+      sendSuccess(res, await listRandomPaperTopics(req.params.id, req.body)),
+    ),
+  );
+
+examRouter.post(
+ '/:id/paper/coverage-preview',canSelectPaperQuestions,validate({params:idParamSchema,body:blueprintSchema}),asyncHandler(async(req,res)=>sendSuccess(res,await blueprintPreview(req.params.id,req.body))));
+examRouter.post(
+  '/:id/paper/random-questions',
+  canSelectPaperQuestions,
+  validate({ params: idParamSchema, body: randomPaperQuestionsSchema }),
+  asyncHandler(async (req, res) =>
+    sendSuccess(res, await selectRandomPaperQuestions(req.params.id, req.body)),
+  ),
 );
 
 examRouter

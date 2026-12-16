@@ -1,8 +1,10 @@
+import { curriculumTargetsField } from '#modules/exams/blueprint.js';
+import { printHeaderField } from '#modules/exams/print-header.js';
 import { subjectQuestionTargetsField } from '#modules/exams/subject-question-targets.js';
 import { Schema } from 'mongoose';
 import { tenantModel } from '#modules/organisations/tenant-model.js';
 
-import { EXAM_STATUS, MARKING_SCHEMES } from '#config/constants.js';
+import { EXAM_STATUS, MARKING_SCHEMES, MAX_SECTION_QUESTIONS } from '#config/constants.js';
 import { baseSchemaOptions, toJsonPlugin } from '#utils/mongoose-plugins.js';
 import { softDeletePlugin } from '#utils/soft-delete.js';
 
@@ -24,6 +26,7 @@ const examSettingsSchema = new Schema(
 const examSectionSchema = new Schema({
   title: { type: String, required: true, trim: true, maxlength: 120 },
   instructions: { type: String, trim: true, maxlength: 1000 },
+  questionLimit: { type: Number, min: 1, max: MAX_SECTION_QUESTIONS, validate: Number.isInteger },
   marksPerQuestion: { type: Number, min: 0, max: 100, default: 1 },
   negativeMarksPerQuestion: { type: Number, min: 0, max: 100, default: 0 },
 });
@@ -53,7 +56,9 @@ const examSchema = new Schema(
     excludedStudentIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     thumbnailUrl: { type: String, default: null },
     description: { type: String, trim: true, maxlength: 20000 },
+    printHeader: printHeaderField,
     subjectIds: [{ type: Schema.Types.ObjectId, ref: 'Subject' }],
+    curriculumTargets: curriculumTargetsField,
     subjectQuestionTargets: subjectQuestionTargetsField,
     // Target classes. When set, every paper question must share at least one.
     boardIds: { type: [{ type: Schema.Types.ObjectId, ref: 'Board' }], default: undefined },
@@ -77,6 +82,8 @@ const examSchema = new Schema(
     sections: { type: [examSectionSchema], default: [] },
     questions: { type: [examQuestionSchema], default: [] },
     totalMarks: { type: Number, min: 0, default: 0 },
+    /** Pass mark as a percentage of total marks. Null uses the organisation default. */
+    passPercent: { type: Number, min: 0, max: 100, default: null },
 
     status: {
       type: String,

@@ -5,6 +5,25 @@ import { ApiError } from '#utils/api-error.js';
 
 import { Batch } from './batch.model.js';
 
+/** Read both assignments together, including when publication rechecks them in a transaction. */
+export async function teacherAssignments(user) {
+  if (user?.role !== ROLES.TEACHER) return { subjects: [], batches: [] };
+  const teacher = await User.findOne({
+    _id: user.id,
+    role: ROLES.TEACHER,
+    status: USER_STATUS.ACTIVE,
+  })
+    .select('subjects teacherBatchIds')
+    .lean();
+  const subjects = teacher?.subjects ?? [];
+  if (!teacher?.teacherBatchIds?.length) return { subjects, batches: [] };
+  const names = await Batch.distinct('name', { _id: { $in: teacher.teacherBatchIds } });
+  // Legacy class codes in a mock audience would also grant access to a whole class.
+  const classCodes = await classCodesForBatchNames(names);
+  const batches = names.filter((name) => !classCodes.has(name)).sort((a, b) => a.localeCompare(b));
+  return { subjects, batches };
+}
+
 export async function assertBatchAudience(name, studentClassLists) {
   if (!name || !studentClassLists.length) return;
   const batch = await Batch.findOne({ name }).select('classIds').lean();

@@ -227,6 +227,7 @@ export async function listSubjectMetrics() {
       id: String(subject._id),
       code: subject.code,
       name: subject.name,
+      thumbnailUrl: subject.thumbnailUrl,
       description: subject.description ?? null,
       isActive: subject.isActive,
       createdAt: subject.createdAt,
@@ -362,6 +363,7 @@ function toTeacherRow(row) {
   return {
     id: String(row._id),
     fullName: row.fullName,
+    photo: row.photo,
     email: row.email,
     status: row.status,
     lastLoginAt: row.lastLoginAt ?? null,

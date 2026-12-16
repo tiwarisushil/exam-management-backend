@@ -54,6 +54,8 @@ const envSchema = z.object({
   LOGIN_LOCK_SECONDS: z.coerce.number().int().min(30).max(86_400).default(900),
 
   S3_MEDIA_BUCKET: z.string().trim().min(1).optional(),
+  OPENAI_API_KEY: z.string().trim().optional(),
+  OPENAI_IMAGE_MODEL: z.string().trim().min(1).default('gpt-image-2'),
   AWS_REGION: z.string().trim().min(1).optional(),
   MEDIA_MAX_FILE_MB: z.coerce.number().positive().max(25).default(5),
   MEDIA_PUBLIC_BASE_URL: z
@@ -90,6 +92,7 @@ const envSchema = z.object({
   // address, so keep this well above one person's attempts.
   RATE_LIMIT_AUTH_MAX: z.coerce.number().int().positive().default(100),
   RATE_LIMIT_CONTENT_MAX: z.coerce.number().int().positive().default(120),
+  RATE_LIMIT_QUESTION_GENERATION_MAX: z.coerce.number().int().positive().default(5),
   RATE_LIMIT_RUNTIME_MAX: z.coerce.number().int().positive().default(600),
 });
 

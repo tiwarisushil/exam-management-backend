@@ -27,14 +27,19 @@ export const branding = z.object({
       ),
   ]),
 });
-const optionalLoginColor = z.string().regex(/^(?:#[a-f0-9]{6})?$/i).optional();
+const optionalLoginColor = z
+  .string()
+  .regex(/^(?:#[a-f0-9]{6})?$/i)
+  .optional();
 export const organisationBrandingUpdate = branding.partial().extend({
-  loginPage: z.strictObject({
-    title: z.string().trim().max(60).optional(),
-    message: z.string().trim().max(160).optional(),
-    panelColor: optionalLoginColor,
-    accentColor: optionalLoginColor,
-  }).optional(),
+  loginPage: z
+    .strictObject({
+      title: z.string().trim().max(60).optional(),
+      message: z.string().trim().max(160).optional(),
+      panelColor: optionalLoginColor,
+      accentColor: optionalLoginColor,
+    })
+    .optional(),
 });
 const rates = z.object({
   currency: z.string().regex(/^[A-Z]{3}$/),
@@ -43,6 +48,7 @@ const rates = z.object({
 });
 export const planSelection = z.object({ planId: z.string().regex(/^[a-f\d]{24}$/i) });
 const organisationLimit = z.number().int().min(1).max(1_000_000);
+const monthlyAiQuestionLimit = z.number().int().min(0).max(1_000_000).nullable().optional();
 const customTerms = z.object({
   studentLimit: organisationLimit,
   examLimit: organisationLimit,
@@ -53,6 +59,7 @@ const customTerms = z.object({
   amountMinor: z.number().int().min(0).max(100_000_000).optional(),
 });
 export const creation = branding.extend({
+  monthlyAiQuestionLimit,
   slug: slug.refine((value) => !['individual', 'login'].includes(value), 'This URL is reserved'),
   ...planSelection.shape,
   owner: z.object({
@@ -77,6 +84,7 @@ export const planInput = rates
 export const organisationUpdate = branding
   .partial()
   .extend({
+    monthlyAiQuestionLimit,
     enabled: z.boolean().optional(),
     planId: planSelection.shape.planId.optional(),
     customTerms: customTerms.optional(),

@@ -54,7 +54,7 @@ export async function getPlatformCurriculum() {
     list(SchoolClass, {}, 'name code', 'order name'),
     list(Board),
     list(Subject),
-    list(Topic, {}, 'name subjectId'),
+    list(Topic, {}, 'name subjectId parentId'),
   ]);
   const activeSubjects = new Set(subjects.map(({ _id }) => String(_id)));
   return {

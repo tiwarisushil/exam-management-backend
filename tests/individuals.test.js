@@ -1,3 +1,5 @@
+import {Topic} from '#modules/topics/topic.model.js';
+import { reserveIndividualQuota, consumeQuestionQuota, releaseQuestionQuota } from '#modules/questions/question-generation.quota.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +12,7 @@ import request from 'supertest';
 
 import { ROLES } from '#config/constants.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
+import { Board } from '#modules/boards/board.model.js';
 import { recoverAttempts } from '#jobs/attempt-recovery.js';
 import { cleanOrphanedQuestionImages } from './helpers/legacy-media-cleanup.js';
 import { gradingProcessor } from '#jobs/processors/grading.processor.js';
@@ -399,7 +402,7 @@ describe('Individual learning and the Global bank', () => {
       await request(app)
         .post(learning + '/plans')
         .set(superAdmin)
-        .send({ name: 'Individual Plus' })
+        .send({ name: 'Individual Plus', monthlyAiQuestionLimit: 5 })
         .expect(status(201)),
     );
     const { token, session } = await signup('individual@exam.test', { classId: course.id });
@@ -487,12 +490,19 @@ describe('Individual learning and the Global bank', () => {
         .set(token)
         .expect(status(200)),
     );
+    assert.equal(plan.monthlyAiQuestionLimit, 5);
     const planPath = learning + '/accounts/' + learnerProfile.id + '/plan';
     await request(app)
       .patch(planPath)
       .set(superAdmin)
       .send({ planId: plan._id })
       .expect(status(200));
+    const reserve = (count) => reserveIndividualQuota(learnerProfile.id, randomUUID(), 'test', count);
+    const hold = await reserve(4);
+    await assert.rejects(reserve(2), { code: 'AI_QUESTION_LIMIT_REACHED' });
+    await releaseQuestionQuota(hold);
+    await consumeQuestionQuota(await reserve(5), 'mock_exam');
+    await assert.rejects(reserve(1), { code: 'AI_QUESTION_LIMIT_REACHED' });
     const listing = data(await catalog().set(token).expect(status(200))).mocks[0];
     assert.equal(listing.locked, false);
     assert.equal(listing.price.amountMinor, 12900);
@@ -559,12 +569,388 @@ describe('Individual learning and the Global bank', () => {
       .expect(status(200));
   });
 
+  it('bulk-adds exact quantities from Global topics while respecting boards and paper targets', async () => {
+    await request(app)
+      .post(prefix + '/subjects/' + subject.id + '/membership')
+      .set(organisation)
+      .expect(status(200));
+    const localBoard = data(
+      await request(app)
+        .post(prefix + '/boards')
+        .set(organisation)
+        .send({ name: 'Equivalent local board', code: 'GBOARD' })
+        .expect(status(201)),
+    );
+    const otherBoard = data(
+      await request(app)
+        .post(learning + '/boards')
+        .set(superAdmin)
+        .send({ name: 'Other board', code: 'OTHER' })
+        .expect(status(201)),
+    );
+    const motion = data(
+      await request(app)
+        .post(learning + '/topics')
+        .set(superAdmin)
+        .send({ subjectId: subject.id, name: 'Motion' })
+        .expect(status(201)),
+    );
+    const [first, second] = await withPlatformScope(async () => {
+      const template = (
+        await PlatformQuestion.findById(question.id).select('+correctAnswer')
+      ).toObject();
+      const { _id, __v, ...fields } = template;
+      return PlatformQuestion.create([
+        { ...fields, topicIds: [motion.id], stem: 'Motion 1', aiGenerated: true },
+        { ...fields, topicIds: [motion.id], stem: 'Motion 2' },
+        { ...fields, topicIds: [motion.id], stem: 'Wrong board', boardIds: [otherBoard.id] },
+      ]);
+    });
+    const exam = data(
+      await request(app)
+        .post(prefix + '/exams')
+        .set(organisation)
+        .send({
+          title: 'Global bulk exam',
+          subjectIds: [subject.id],
+          subjectQuestionTargets: [{ subjectId: subject.id, count: 3 }],
+          boardIds: [localBoard.id],
+          ...window(),
+        })
+        .expect(status(201)),
+    );
+    const path = prefix + '/exams/' + exam.id + '/paper';
+    const filters = { source: 'global', difficulties: ['easy'] };
+    const counts = (options = {}) =>
+      request(app)
+        .post(path + '/random-topics')
+        .set(organisation)
+        .send({ ...filters, ...options });
+    const available = data(await counts().expect(status(200)));
+    assert.equal(available.find(({ id }) => id === motion.id).questionCount, 2);
+    assert.equal(available.find(({ id }) => id === topic.id).subjectName, subject.name);
+    const exclude = data(await counts({ existingQuestionIds: [first.id] }).expect(status(200)));
+    assert.equal(exclude.find(({ id }) => id === motion.id).questionCount, 1);
+
+    const draw = (overrides) =>
+      request(app)
+        .post(path + '/random-questions')
+        .set(organisation)
+        .send({
+          ...filters,
+          count: 3,
+          topicIds: [topic.id, motion.id],
+          topicCounts: [
+            { topicId: topic.id, count: 1 },
+            { topicId: motion.id, count: 2 },
+          ],
+          ...overrides,
+        });
+    const privateQuestion = await Question.create({
+      subjectId: subject.id,
+      createdBy: new Types.ObjectId(),
+      type: 'fill_blank',
+      stem: 'Already added from private',
+      correctAnswer: ['one'],
+    });
+    const capped = await draw({ privateQuestionIds: [privateQuestion.id] }).expect(status(422));
+    assert.equal(capped.body.error.code, 'SUBJECT_TARGET_REACHED');
+    const selected = data(await draw().expect(status(200)));
+    assert.equal(selected[0].id, question.id);
+    assert.deepEqual(
+      new Set(selected.slice(1).map(({ id }) => id)),
+      new Set([first.id, second.id]),
+    );
+    assert.ok(
+      selected.every((item) => item.source === 'global' && item.correctAnswer === undefined),
+    );
+    assert.equal(selected.find(({ id }) => id === first.id).aiGenerated, true);
+    assert.equal((await Exam.findById(exam.id)).questions.length, 0);
+    await request(app)
+      .put(path)
+      .set(organisation)
+      .send(paper(...selected.map(({ id, source }) => ({ questionId: id, source }))))
+      .expect(status(200));
+    const remaining = data(await counts().expect(status(200)));
+    assert.ok(remaining.every(({ questionCount }) => questionCount === 0));
+    assert.equal((await Exam.findById(exam.id)).questions.length, 3);
+  });
+
+  it('bulk draws exact counts per subject from the selected topics in both banks', async () => {
+    await request(app)
+      .post(`${prefix}/subjects/${subject.id}/membership`)
+      .set(organisation)
+      .expect(status(200));
+    const localTopic = data(
+      await request(app)
+        .post(`${prefix}/topics`)
+        .set(organisation)
+        .send({ name: topic.name, subjectId: subject.id })
+        .expect(status(201)),
+    );
+    const localQuestions = await Question.create(
+      Array.from({ length: 2 }, (_, index) => ({
+        subjectId: subject.id,
+        topicIds: [localTopic.id],
+        createdBy: new Types.ObjectId(),
+        type: 'fill_blank',
+        difficulty: 'easy',
+        stem: `Organisation practice ${index}`,
+        correctAnswer: ['one'],
+      })),
+    );
+    const paperDetails = {
+      subjectIds: [subject.id],
+      subjectQuestionTargets: [{ subjectId: subject.id, count: 3 }],
+      durationMinutes: 20,
+    };
+    const filters = { source: 'all', difficulties: ['easy'] };
+    const selection = {
+      ...filters,
+      count: 3,
+      topicIds: [localTopic.id, topic.id],
+      subjectCounts: [{ subjectId: subject.id, count: 3 }],
+    };
+    for (const [kind, schedule] of [
+      ['exams', window()],
+      ['mock-exams', {}],
+    ]) {
+      const exam = data(
+        await request(app)
+          .post(`${prefix}/${kind}`)
+          .set(organisation)
+          .send({ ...paperDetails, ...schedule, title: 'Mixed bulk paper' })
+          .expect(status(201)),
+      );
+      const path = `${prefix}/${kind}/${exam.id}/paper`;
+      const count = (body = filters) =>
+        request(app).post(`${path}/random-topics`).set(organisation).send(body).expect(status(200));
+      const draw = (body) =>
+        request(app).post(`${path}/random-questions`).set(organisation).send(body);
+      const available = data(await count());
+      assert.equal(available.find(({ id }) => id === localTopic.id).questionCount, 2);
+      assert.equal(available.find(({ id }) => id === topic.id).source, 'global');
+      assert.equal(
+        data(await count({ ...filters, globalQuestionIds: [question.id] })).find(
+          ({ id }) => id === topic.id,
+        ).questionCount,
+        0,
+      );
+      const over = await draw({ ...selection, existingQuestionIds: [localQuestions[0].id] }).expect(
+        status(422),
+      );
+      assert.equal(over.body.error.code, 'SUBJECT_TARGET_REACHED');
+      const shortage = await draw({ ...selection, topicIds: [localTopic.id] }).expect(status(422));
+      assert.equal(shortage.body.error.code, 'INSUFFICIENT_SUBJECT_QUESTIONS');
+
+      const drawn = data(await draw(selection).expect(status(200)));
+      assert.equal(drawn.length, 3);
+      assert.equal(drawn.filter(({ source }) => source !== 'global').length, 2);
+      assert.equal(drawn.find(({ source }) => source === 'global').id, question.id);
+      assert.ok(drawn.every(({ correctAnswer }) => correctAnswer === undefined));
+      const saved = data(
+        await request(app)
+          .put(path)
+          .set(organisation)
+          .send(paper(...drawn.map(({ id, source }) => ({ questionId: id, source }))))
+          .expect(status(200)),
+      );
+      assert.equal(saved.sections[0].questions.length, 3);
+      assert.equal(
+        saved.sections[0].questions.filter(({ source }) => source === 'global').length,
+        1,
+      );
+      assert.equal(data(await count()).find(({ id }) => id === topic.id).questionCount, 0);
+    }
+  });
+
+  it('lets organisation question readers browse active Global questions without changing them', async () => {
+    const staff = await createUser({ role: ROLES.TEACHER });
+    const learner = await createUser({ role: ROLES.STUDENT });
+    const signIn = async (account) =>
+      bearer(
+        data(
+          await request(app)
+            .post(prefix + '/auth/login')
+            .send({ email: account.email, password: PASSWORDS.valid })
+            .expect(status(200)),
+        ).accessToken,
+      );
+    const [teacher, student] = await Promise.all([signIn(staff), signIn(learner)]);
+    const localSubject = await createSubject({ name: 'Organisation curriculum', code: 'ORG' });
+    const localQuestion = await Question.create({
+      createdBy: staff.user.id,
+      subjectId: localSubject.id,
+      type: 'fill_blank',
+      stem: 'Organisation question for the library',
+      correctAnswer: ['local'],
+    });
+    const library = prefix + '/questions/library';
+    const orgLibrary = (query = {}) =>
+      request(app).get(library).set(organisation).query(query).expect(status(200));
+    const first = await orgLibrary({ sort: '-updatedAt', limit: 1 });
+    assert.equal(first.body.meta.total, 2);
+    assert.equal(data(first)[0].id, localQuestion.id);
+    const second = data(await orgLibrary({ sort: '-updatedAt', page: 2, limit: 1 }));
+    assert.equal(second[0].id, question.id);
+    assert.equal(second[0].source, 'global');
+    assert.equal(second[0].correctAnswer, undefined);
+    assert.deepEqual(
+      data(await orgLibrary({ search: 'Organisation question' })).map(({ id }) => id),
+      [localQuestion.id],
+    );
+    assert.equal(data(await orgLibrary({ topicId: topic.id }))[0].source, 'global');
+    assert.equal(data(await orgLibrary({ onlyMine: true })).length, 0);
+    const teacherLibrary = data(
+      await request(app)
+        .get(library)
+        .set(teacher)
+        .query({ subjectId: subject.id })
+        .expect(status(200)),
+    );
+    assert.deepEqual(
+      teacherLibrary.map(({ id }) => id),
+      [question.id],
+    );
+    await request(app).get(library).set(student).expect(status(403));
+    const bank = prefix + '/global-bank';
+    const preview = `${bank}/library/questions/${question.id}`;
+
+    await request(app)
+      .get(bank + '/questions')
+      .set(student)
+      .expect(status(403));
+    await request(app).get(preview).set(student).expect(status(403));
+    const curriculum = data(
+      await request(app)
+        .get(bank + '/curriculum')
+        .set(teacher)
+        .expect(status(200)),
+    );
+    assert.ok(curriculum.subjects.some(({ _id }) => _id === subject.id));
+    const listed = data(
+      await request(app)
+        .get(bank + '/questions')
+        .set(teacher)
+        .query({ search: 'Original Global', topicId: topic.id })
+        .expect(status(200)),
+    );
+    assert.deepEqual(
+      listed.map(({ id }) => id),
+      [question.id],
+    );
+    assert.equal(listed[0].correctAnswer, undefined);
+    const seen = data(await request(app).get(preview).set(teacher).expect(status(200)));
+    assert.equal(seen.id, question.id);
+    assert.equal(seen.correctAnswer, undefined);
+    assert.equal(seen.explanation, undefined);
+    await request(app).get(`${bank}/questions/${question.id}`).set(teacher).expect(status(403));
+    assert.equal(
+      data(await request(app).get(preview).set(organisation).expect(status(200))).correctAnswer,
+      'a',
+    );
+
+    for (const path of [prefix + '/questions/' + question.id, preview]) {
+      await request(app)
+        .patch(path)
+        .set(organisation)
+        .send({ stem: 'Changed by an organisation' })
+        .expect(status(404));
+      await request(app).delete(path).set(organisation).expect(status(404));
+    }
+    await request(app)
+      .patch(`${learning}/questions/${question.id}`)
+      .set(superAdmin)
+      .send({ isActive: false })
+      .expect(status(200));
+    assert.deepEqual(
+      data(
+        await request(app)
+          .get(bank + '/questions')
+          .set(teacher)
+          .expect(status(200)),
+      ),
+      [],
+    );
+    await request(app).get(preview).set(organisation).expect(status(404));
+    assert.deepEqual(
+      data(await orgLibrary()).map(({ id }) => id),
+      [localQuestion.id],
+    );
+  });
+
+  it('lists both paper banks while applying their own board and class filters', async () => {
+    const localSubject = await createSubject({ code: 'PICKER', name: 'Organisation subject' });
+    const schoolClass = await SchoolClass.create({
+      code: 'LOCALCLASS',
+      name: 'Organisation class',
+    });
+    const board = await Board.create({ code: 'GBOARD', name: 'Matching organisation board' });
+    const excludedBoard = await Board.create({ code: 'OTHER', name: 'Other organisation board' });
+    const staff = await createUser();
+    const baseQuestion = {
+      createdBy: staff.user.id,
+      subjectId: localSubject.id,
+      classIds: [schoolClass.id],
+      type: 'fill_blank',
+      correctAnswer: ['answer'],
+    };
+    const eligible = await Question.create({
+      ...baseQuestion,
+      boardIds: [board.id],
+      stem: 'Eligible local question',
+    });
+    await Question.create({
+      ...baseQuestion,
+      boardIds: [excludedBoard.id],
+      stem: 'Question on another board',
+    });
+    await Question.create({
+      ...baseQuestion,
+      classIds: [],
+      boardIds: [board.id],
+      stem: 'Question outside the paper class',
+    });
+    const globalBoard = question.boardIds[0].id ?? question.boardIds[0];
+    const filters = {
+      boardIds: board.id,
+      localSubjectIds: localSubject.id,
+      localClassIds: schoolClass.id,
+      globalBoardIds: globalBoard,
+      isActive: true,
+    };
+    const paperBank = (query) =>
+      request(app)
+        .get(prefix + '/questions/library')
+        .set(organisation)
+        .query(query)
+        .expect(status(200));
+
+    const combined = await paperBank(filters);
+    assert.equal(combined.body.meta.total, 2);
+    assert.deepEqual(
+      new Set(data(combined).map(({ id }) => id)),
+      new Set([eligible.id, question.id]),
+    );
+    assert.equal(data(combined).find(({ id }) => id === question.id).source, 'global');
+    assert.deepEqual(
+      data(await paperBank({ ...filters, globalBoardIds: 'none' })).map(({ id }) => id),
+      [eligible.id],
+    );
+    assert.deepEqual(
+      data(await paperBank({ ...filters, subjectId: subject.id })).map(({ id }) => id),
+      [question.id],
+    );
+  });
+
   it('freezes Global questions on legacy drafts without subject targets or matching curriculum', async () => {
     const localSubject = await createSubject({ code: 'LOCAL', name: 'Local curriculum' });
     const { user: student } = await createUser({ role: ROLES.STUDENT });
+    const localTopic=await Topic.create({name:'Local topic',subjectId:localSubject._id,createdBy:student._id});
     const local = await Question.create({
       createdBy: student._id,
       subjectId: localSubject._id,
+      topicIds:[localTopic.id],primaryTopicId:localTopic.id,
       type: 'fill_blank',
       stem: 'Private question',
       correctAnswer: ['private'],
@@ -659,6 +1045,9 @@ describe('Individual learning and the Global bank', () => {
       .expect(status(200));
     const regular = await ExamSnapshot.findOne({ examId: exam.id }).select('+answerKey');
     const practice = await MockExamSnapshot.findOne({ mockExamId: mock.id }).select('+answerKey');
+    assert.equal(regular.paper[1].curriculumSource,'global');
+    assert.equal(String(regular.paper[1].sourceQuestionId),question.id);
+    assert.equal(String(regular.paper[1].topicId),topic.id);
     assert.match(regular.paper[1].stem, /Original Global question/);
     assert.equal(regular.paper[1].subjectId.toString(), subject.id);
     assert.equal(regular.paper[1].subjectName, subject.name);
@@ -764,6 +1153,7 @@ describe('Individual learning and the Global bank', () => {
         exams: 0,
         mocks: 0,
         subjectPerformance: [],
+        topicPerformance: [],
       },
     });
     const contrastingTopic = data(
@@ -982,6 +1372,20 @@ describe('Individual learning and the Global bank', () => {
           attempts: 1,
           earnedMarks: 1,
           possibleMarks: 1,
+          proficiencyPercent: 100,
+        },
+      ],
+      topicPerformance: [
+        {
+          topicId: topic.id,
+          subjectId: subject.id,
+          subjectName: subject.name,
+          name: topic.name,
+          earnedMarks: 1,
+          possibleMarks: 1,
+          questions: 1,
+          attempts: 1,
+          subtopics: [],
           proficiencyPercent: 100,
         },
       ],

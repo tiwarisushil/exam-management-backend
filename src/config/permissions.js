@@ -39,6 +39,8 @@ export const PERMISSIONS = Object.freeze({
   // Mock exams: separate collection/CRUD from scheduled exams; share the question bank.
   MOCK_EXAM_MANAGE: 'mock_exam:manage',
   MOCK_EXAM_PUBLISH: 'mock_exam:publish',
+  MOCK_EXAM_PUBLISH_OWN: 'mock_exam:publish_own',
+  MOCK_EXAM_RESULTS_OWN: 'mock_exam:results_own',
   // Feature mock exams on the public landing page (admin).
   MOCK_EXAM_LANDING: 'mock_exam:landing',
 
@@ -97,6 +99,8 @@ export const ROLE_PERMISSIONS = Object.freeze({
     P.QUESTION_READ,
     P.QUESTION_WRITE,
     P.MOCK_EXAM_MANAGE,
+    P.MOCK_EXAM_PUBLISH_OWN,
+    P.MOCK_EXAM_RESULTS_OWN,
   ]),
 
   [ROLES.MODERATOR]: Object.freeze([

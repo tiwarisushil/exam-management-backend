@@ -1,12 +1,18 @@
-import { Router } from 'express';
+import { individualInsights } from '#modules/insights/insights.routes.js';
+import { learningRouter } from '#modules/learning/learning.routes.js';
+import { json, Router } from 'express';
 import { z } from 'zod';
 
 import { ROLES } from '#config/constants.js';
 import { authenticate } from '#middlewares/authenticate.js';
-import { authLimiter, contentLimiter } from '#middlewares/rate-limiter.js';
+import {
+  authLimiter,
+  contentLimiter,
+  questionGenerationLimiter,
+} from '#middlewares/rate-limiter.js';
 import { requirePermissions } from '#middlewares/authorize.js';
 import { validate } from '#middlewares/validate.js';
-import { PERMISSIONS, permissionsForRole } from '#config/permissions.js';
+import { PERMISSIONS, permissionsForRole, roleHasPermission } from '#config/permissions.js';
 import { curriculumMetricsRouter } from '#modules/admin/admin.routes.js';
 import { PaperQuestionSnapshot } from '#modules/exams/paper-question-snapshot.model.js';
 import { attemptRouter } from '#modules/attempts/attempt.routes.js';
@@ -23,10 +29,15 @@ import {
 import { finishGoogleLogin, startGoogleLogin } from './individual-google.js';
 import { consumeIndividualOtp, issueIndividualOtp } from './individual-otp.js';
 import {
+  aiPracticeSchema,
+  generateAiPractice,
+  getIndividualAiPracticeJob,
+  individualAiPracticeStatus,
   generatePractice,
   practiceSchema,
   previewPractice,
 } from './individual-practice.service.js';
+import { generationParamsSchema } from '#modules/questions/question-generation.validation.js';
 import { mediaRouter } from '#modules/media/media.routes.js';
 import { platformMockExamRouter } from '#modules/mock-exams/mock-exam.routes.js';
 import { notificationRouter } from '#modules/notifications/notification.routes.js';
@@ -158,9 +169,26 @@ individualRouter.patch(
   },
 );
 individualRouter.get('/practice/topics', contentLimiter, async (_req, res) => {
-  const { topics, subjects } = await getPlatformCurriculum();
-  return sendSuccess(res, { topics, subjects });
+  const { topics, subjects, classes, boards } = await getPlatformCurriculum();
+  return sendSuccess(res, { topics, subjects, classes, boards });
 });
+individualRouter.get('/practice/ai-mock/status', contentLimiter, (_req, res) =>
+  sendSuccess(res, individualAiPracticeStatus()),
+);
+individualRouter.post(
+  '/practice/ai-mock',
+  questionGenerationLimiter,
+  json({ limit: '15mb' }),
+  validate({ body: aiPracticeSchema }),
+  async (req, res) => sendAccepted(res, await generateAiPractice(req.body, req.user)),
+);
+individualRouter.get(
+  '/practice/ai-mock/:jobId',
+  contentLimiter,
+  validate({ params: generationParamsSchema }),
+  async (req, res) =>
+    sendSuccess(res, await getIndividualAiPracticeJob(req.params.jobId, req.user)),
+);
 individualRouter.post(
   '/practice',
   contentLimiter,
@@ -180,16 +208,18 @@ individualRouter.get(
   validate({ query: individualPerformanceQuery }),
   async (req, res) => sendSuccess(res, await getIndividualPerformance(req.user.id, req.query)),
 );
+individualRouter.get(
+  '/insights/me',
+  contentLimiter,
+  requirePermissions(PERMISSIONS.RESULT_READ_OWN),
+  individualInsights,
+);
+individualRouter.use('/analytics', contentLimiter, learningRouter);
 individualRouter.use('/profile', contentLimiter, profileRouter);
 individualRouter.use('/notifications', contentLimiter, notificationRouter);
 individualRouter.use('/attempts', attemptRouter);
 
-globalBankRouter.use(
-  authenticate,
-  contentLimiter,
-  requirePermissions(PERMISSIONS.QUESTION_READ),
-  requirePermissions(PERMISSIONS.EXAM_MANAGE),
-);
+globalBankRouter.use(authenticate, contentLimiter, requirePermissions(PERMISSIONS.QUESTION_READ));
 globalBankRouter.get('/curriculum', async (_req, res) => {
   const { subjects, classes, boards, topics } = await withPlatformScope(getPlatformCurriculum);
   return sendSuccess(res, { subjects, classes, boards, topics });
@@ -207,7 +237,25 @@ globalBankRouter.get(
   },
 );
 globalBankRouter.get(
+  '/library/questions/:id',
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    const question = await withPlatformScope(() =>
+      getQuestion(
+        req.params.id,
+        { role: ROLES.ADMIN },
+        {
+          activeOnly: true,
+          includeAnswer: roleHasPermission(req.user.role, PERMISSIONS.EXAM_MANAGE),
+        },
+      ),
+    );
+    return sendSuccess(res, question);
+  },
+);
+globalBankRouter.get(
   '/questions/:id',
+  requirePermissions(PERMISSIONS.EXAM_MANAGE),
   validate({ params: idParamSchema, query: z.object({ copyId: objectIdSchema.optional() }) }),
   async (req, res) => {
     if (req.query.copyId) {
@@ -270,11 +318,18 @@ function rowWithId(row) {
 const individualPlan = { audience: 'individual' };
 export const accountPlanInput = z.object({ planId: objectIdSchema.nullable() });
 export const individualPlanInput = z.object({
+  monthlyAiQuestionLimit: z.number().int().min(0).max(1_000_000),
   name: z.string().trim().min(2).max(80),
-  available: z.boolean().default(true),
+  available: z.boolean().optional(),
 });
 individualAdminRouter.get('/plans', async (_req, res) =>
-  sendSuccess(res, await Plan.find(individualPlan).select('name available').sort('name').lean()),
+  sendSuccess(
+    res,
+    await Plan.find(individualPlan)
+      .select('name available monthlyAiQuestionLimit')
+      .sort('name')
+      .lean(),
+  ),
 );
 individualAdminRouter.post('/plans', validate({ body: individualPlanInput }), async (req, res) =>
   sendCreated(

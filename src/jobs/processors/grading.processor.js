@@ -1,3 +1,4 @@
+import { rebuild } from '#modules/learning/performance.js';
 import { transaction } from '#utils/transaction.js';
 import { ATTEMPT_SOURCE, ATTEMPT_STATUS } from '#config/constants.js';
 import {
@@ -31,6 +32,7 @@ export async function gradingProcessor(job) {
   }
 
   if (attempt.status === ATTEMPT_STATUS.GRADED) {
+    if (!attempt.analyticsAt || attempt.analyticsAt < attempt.gradedAt) await rebuild(attempt);
     await shortenGradedAnswerRetention(attempt.id);
     return { graded: true, reason: 'already_graded' };
   }
@@ -120,6 +122,9 @@ export async function gradingProcessor(job) {
             examId: sourceId,
             answer: value,
             savedAt: answer?.savedAt ?? new Date(),
+            timeSpentSeconds: attempt.activeSeconds?.get(questionId) ?? null,
+            answered: didAnswer,
+            outcome: didAnswer ? (isCorrect ? 'correct' : 'incorrect') : 'unanswered',
             awardedMarks,
             ...(didAnswer ? { isCorrect } : {}),
           },
@@ -172,6 +177,7 @@ export async function gradingProcessor(job) {
       { upsert: true, new: true },
     );
   });
+  await rebuild(await ExamAttempt.findById(attempt._id).lean());
   await shortenGradedAnswerRetention(attempt.id);
 
   log.info(

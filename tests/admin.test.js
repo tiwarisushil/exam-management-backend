@@ -13,7 +13,7 @@ import { Question } from '#modules/questions/question.model.js';
 import { Setting } from '#modules/settings/setting.model.js';
 import { User } from '#modules/users/user.model.js';
 import { listSessions } from '#modules/auth/refresh-session.store.js';
-import { createSubject, createUser } from './helpers/factories.js';
+import { createSubject, createUser, PASSWORDS } from './helpers/factories.js';
 import {
   app,
   expectStatus,
@@ -33,6 +33,109 @@ async function login(role, options) {
 }
 
 const auth = (token) => ({ authorization: `Bearer ${token}` });
+
+describe('admin: teacher details', () => {
+  before(setupTestEnv);
+  after(teardownTestEnv);
+  beforeEach(resetState);
+
+  const teacher = {
+    fullName: 'Asha Rao',
+    email: 'asha@exam.test',
+    role: ROLES.TEACHER,
+    password: PASSWORDS.valid,
+  };
+  // A one-pixel JPEG.
+  const photo =
+    'data:image/jpeg;base64,' +
+    '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQ' +
+    'DQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQU' +
+    'FBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEB' +
+    'AQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKB' +
+    'kaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1' +
+    'dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl' +
+    '5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcF' +
+    'BAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5' +
+    'OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0' +
+    'tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD8qqKKKAP/' +
+    '2Q==';
+
+  it('saves a teacher profile and lets the teacher view it', async () => {
+    const headers = auth((await login(ROLES.ADMIN)).token);
+    const details = {
+      designation: 'Senior teacher',
+      qualifications: 'M.Sc. Mathematics, B.Ed.',
+      phone: '+91 98765 43210',
+      experienceYears: 0,
+      photo,
+    };
+    const created = await request(app)
+      .post(`${prefix}/users`)
+      .set(headers)
+      .send({ ...teacher, ...details })
+      .expect(201);
+    const id = created.body.data.id;
+    const read = await request(app).get(`${prefix}/users/${id}`).set(headers).expect(200);
+    const session = await request(app)
+      .post(`${prefix}/auth/login`)
+      .send({ email: teacher.email, password: teacher.password })
+      .expect(200);
+    const own = await request(app)
+      .get(`${prefix}/profile`)
+      .set(auth(session.body.data.accessToken))
+      .expect(200);
+    for (const response of [created, read, own]) {
+      for (const [key, value] of Object.entries(details)) {
+        assert.equal(response.body.data[key], value);
+      }
+    }
+    const metrics = await request(app).get(`${prefix}/admin/teachers`).set(headers).expect(200);
+    assert.equal(metrics.body.data[0].photo, photo);
+    assert.equal(metrics.body.data[0].phone, undefined);
+    const list = await request(app).get(`${prefix}/users?role=teacher`).set(headers).expect(200);
+    assert.equal(list.body.data[0].photo, undefined);
+    assert.equal(list.body.data[0].phone, undefined);
+  });
+
+  it('updates existing teachers, clears selected fields and removes details on role change', async () => {
+    const headers = auth((await login(ROLES.ADMIN)).token);
+    const { user } = await createUser({ role: ROLES.TEACHER });
+    const url = `${prefix}/users/${user.id}`;
+    const patch = (fields) => request(app).patch(url).set(headers).send(fields).expect(200);
+    await patch({ phone: '0123456789', photo, qualifications: ' B.Ed. ', experienceYears: 4 });
+    await patch({ phone: null, photo: null, experienceYears: 3.5 });
+    const read = await request(app).get(url).set(headers).expect(200);
+    assert.equal(read.body.data.qualifications, 'B.Ed.');
+    assert.equal(read.body.data.experienceYears, 3.5);
+    assert.equal(read.body.data.phone, undefined);
+    assert.equal(read.body.data.photo, undefined);
+    const changed = await patch({ role: ROLES.MODERATOR });
+    assert.equal(changed.body.data.experienceYears, undefined);
+    assert.equal(changed.body.data.qualifications, undefined);
+    await request(app).patch(url).set(headers).send({ photo }).expect(400);
+  });
+
+  it('rejects invalid details and keeps the extra fields optional and teacher-only', async () => {
+    const headers = auth((await login(ROLES.ADMIN)).token);
+    const create = (fields) =>
+      request(app).post(`${prefix}/users`).set(headers).send({ ...teacher, ...fields });
+    for (const invalid of [
+      { phone: 'abc123456789' },
+      { phone: '123' },
+      { qualifications: 'x'.repeat(301) },
+      { designation: 'x'.repeat(101) },
+      { experienceYears: -1 },
+      { experienceYears: 101 },
+      { photo: 'https://example.com/teacher.jpg' },
+      { photo: 'data:image/jpeg;base64,bm90LWEtanBlZw==' },
+      { photo: photo.repeat(100) },
+    ]) {
+      await create(invalid).expect(422);
+    }
+    await create({ role: ROLES.STUDENT, qualifications: 'B.Ed.' }).expect(400);
+    await create({}).expect(201);
+  });
+});
 
 describe('admin: student attempt history', () => {
   before(setupTestEnv);

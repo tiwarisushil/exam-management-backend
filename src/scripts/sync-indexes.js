@@ -1,3 +1,5 @@
+import '#modules/learning/performance.js';
+import '#modules/learning/review.js';
 import '#modules/organisations/models.js';
 import '#modules/notifications/notification.model.js';
 import process from 'node:process';

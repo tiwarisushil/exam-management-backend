@@ -2,12 +2,14 @@ import { DATE_FIELDS, dateMatch } from '#utils/date-range.js';
 import { assertSubjectQuestionTargets } from '#modules/exams/subject-question-targets.js';
 import { Types } from 'mongoose';
 
-import { EXAM_STATUS, MARKING_SCHEMES, REDIS_KEYS } from '#config/constants.js';
+import { ATTEMPT_SOURCE, EXAM_STATUS, MARKING_SCHEMES, REDIS_KEYS } from '#config/constants.js';
+import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
 import { getRedis } from '#loaders/redis.js';
 import { assertBoardsUsable } from '#modules/boards/board.service.js';
 import { assertPaperMatchesBoard, selectedBoardIds } from '#modules/exams/exam-rules.js';
-import { assertClassesUsable } from '#modules/classes/class.service.js';
+import { assertClassScope } from '#modules/classes/class.service.js';
 import { normalizePaperMarking, totalMarksOf } from '#modules/exams/marking.js';
+import { sectionQuestionLimits } from '#modules/exams/section-question-limits.js';
 import { getMockExam } from '#modules/mock-exams/mock-exam-detail.service.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
 import {
@@ -19,6 +21,7 @@ import {
   loadMockExam,
   paperQuestions,
   preparePaperQuestions,
+  teacherDraftAudience,
   toMockExamAuthorView,
 } from '#modules/mock-exams/mock-exam-rules.js';
 import { assertSubjectScope } from '#middlewares/authorize.js';
@@ -38,7 +41,15 @@ const log = createLogger('mock-exams');
 export async function listMockExams(query, user) {
   const { page, limit, sort, status, subjectId, classId, boardId, listedOnLanding, search } = query;
 
-  const filter = { ...authorMockFilter(user), ...dateMatch(query, DATE_FIELDS.mocks) };
+  const { startAt, ...paperDates } = dateMatch(query, DATE_FIELDS.mocks);
+  const filter = { ...(await authorMockFilter(user)), ...paperDates };
+  if (startAt) {
+    const ids = await ExamAttempt.distinct('mockExamId', {
+      sourceType: ATTEMPT_SOURCE.MOCK_EXAM,
+      startAt,
+    });
+    filter._id = { $in: ids };
+  }
   if (status) filter.status = status;
   if (subjectId) filter.$and = [{ subjectIds: subjectId }];
   if (classId) filter.classIds = classId;
@@ -62,7 +73,7 @@ export async function listMockExams(query, user) {
   ]);
 
   const items = mockExams.map((mockExam) => {
-    const { questions, sections, ...summary } = toMockExamAuthorView(mockExam);
+    const { questions, sections, ...summary } = toMockExamAuthorView(mockExam, user);
     return {
       ...summary,
       questionCount: questions.length,
@@ -107,12 +118,20 @@ export async function listLandingMockExams() {
 // ---------------------------------------------------------------- writes
 
 export async function createMockExam(payload, user) {
+  const create = async () => insertMockExamDraft(await prepareMockExamDraft(payload, user), user);
+  const mockExam = user.role === 'teacher' ? await transaction(create) : await create();
+  log.info({ mockExamId: mockExam.id, userId: user.id }, 'Mock exam created');
+  return getMockExam(mockExam.id, { user });
+}
+
+export async function prepareMockExamDraft(payload, user) {
   assertSubjectQuestionTargets(payload.subjectIds, payload.subjectQuestionTargets);
   if (user.role === 'teacher') payload.subjectIds.forEach((id) => assertSubjectScope(user, id));
   await assertSubjectsUsable(payload.subjectIds);
-  await assertClassesUsable(payload.classIds);
+  await assertClassScope(user, payload.classIds);
   const boardIds = await assertBoardsUsable(selectedBoardIds(payload));
   const {
+    batches,
     initialPaper = {
       markingScheme: MARKING_SCHEMES.PAPER,
       marksPerQuestion: 1,
@@ -121,14 +140,20 @@ export async function createMockExam(payload, user) {
     },
     ...details
   } = payload;
-  const sections = normalizePaperMarking({
-    ...initialPaper,
-    sections: initialPaper.sections.map((section) => ({ ...section, questions: [] })),
-  });
+  const sections = normalizePaperMarking(
+    {
+      ...initialPaper,
+      sections: initialPaper.sections.map((section) => ({ ...section, questions: [] })),
+    },
+    { subjectQuestionTargets: payload.subjectQuestionTargets },
+  );
   const overall = initialPaper.markingScheme === MARKING_SCHEMES.PAPER;
 
-  const mockExam = await MockExam.create({
+  return {
     ...details,
+    ...((user.role === 'teacher' || batches) && {
+      organisationAudience: await teacherDraftAudience(user, batches),
+    }),
     boardIds,
     boardId: null,
     markingScheme: initialPaper.markingScheme,
@@ -137,21 +162,44 @@ export async function createMockExam(payload, user) {
       negativeMarksPerQuestion: initialPaper.negativeMarksPerQuestion ?? 0,
     }),
     sections: sections.map(({ questions: _questions, ...section }) => section),
+  };
+}
+
+export function insertMockExamDraft(prepared, user, questionIdsBySection = []) {
+  const sections = prepared.sections.map((section) => ({ ...section, _id: new Types.ObjectId() }));
+  const questions = sections.flatMap(({ _id }, index) =>
+    (questionIdsBySection[index] ?? []).map((questionId, order) => ({
+      questionId,
+      order,
+      sectionId: _id,
+    })),
+  );
+  return MockExam.create({
+    ...prepared,
+    sections,
+    questions,
+    totalMarks: totalMarksOf(prepared.markingScheme, sections, questions, prepared),
     createdBy: user.id,
     updatedBy: user.id,
   });
-  log.info({ mockExamId: mockExam.id, userId: user.id }, 'Mock exam created');
-
-  return getMockExam(mockExam.id);
 }
 
 export async function updateMockExam(id, payload, user) {
+  const update = () => updateDraft(id, payload, user);
+  if (payload.batches) await transaction(update);
+  else await update();
+  return getMockExam(id, { user });
+}
+
+async function updateDraft(id, payload, user) {
   const mockExam = await loadMockExam(id, user);
   assertEditable(mockExam);
   assertSubjectQuestionTargets(
     payload.subjectIds ?? mockExam.subjectIds,
     payload.subjectQuestionTargets ?? mockExam.subjectQuestionTargets,
   );
+  if (payload.subjectQuestionTargets)
+    sectionQuestionLimits(mockExam.sections, payload.subjectQuestionTargets);
 
   if (payload.subjectIds) {
     if (user.role === 'teacher') payload.subjectIds.forEach((id) => assertSubjectScope(user, id));
@@ -159,7 +207,7 @@ export async function updateMockExam(id, payload, user) {
     assertPaperMatchesSubjects(await paperQuestions(mockExam), payload.subjectIds);
   }
   if (payload.classIds) {
-    await assertClassesUsable(payload.classIds);
+    await assertClassScope(user, payload.classIds);
     assertPaperMatchesClasses(await paperQuestions(mockExam), payload.classIds);
   }
 
@@ -173,14 +221,13 @@ export async function updateMockExam(id, payload, user) {
     payload = { ...payload, boardIds, boardId: null };
   }
 
-  const { settings, ...rest } = payload;
+  const { settings, batches, ...rest } = payload;
+  if (batches) mockExam.organisationAudience = await teacherDraftAudience(user, batches);
   Object.assign(mockExam, rest);
   if (settings) mockExam.settings = { ...mockExam.settings.toObject(), ...settings };
 
   mockExam.updatedBy = user.id;
   await mockExam.save();
-
-  return getMockExam(id);
 }
 
 export async function setPaper(id, payload, user) {
@@ -188,7 +235,10 @@ export async function setPaper(id, payload, user) {
     const mockExam = await loadMockExam(id, user);
     assertEditable(mockExam);
 
-    const sections = normalizePaperMarking(payload);
+    const sections = normalizePaperMarking(payload, {
+      existingSections: mockExam.sections,
+      subjectQuestionTargets: mockExam.subjectQuestionTargets,
+    });
 
     const entries = sections.flatMap((section) => section.questions);
     if (user.role === 'teacher' && entries.some((entry) => entry.source === 'global')) {
@@ -200,6 +250,7 @@ export async function setPaper(id, payload, user) {
       _id: section.id && existing.has(section.id) ? section.id : new Types.ObjectId(),
       title: section.title,
       instructions: section.instructions,
+      questionLimit: section.questionLimit,
       marksPerQuestion: section.marksPerQuestion ?? 0,
       negativeMarksPerQuestion: section.negativeMarksPerQuestion ?? 0,
     }));
@@ -222,6 +273,7 @@ export async function setPaper(id, payload, user) {
           : {}),
       })),
     );
+    if(payload.curriculumTargets) mockExam.curriculumTargets=payload.curriculumTargets;
     mockExam.totalMarks = totalMarksOf(
       mockExam.markingScheme,
       mockExam.sections,
@@ -231,7 +283,7 @@ export async function setPaper(id, payload, user) {
     mockExam.updatedBy = user.id;
     await mockExam.save();
   });
-  return getMockExam(id);
+  return getMockExam(id, { user });
 }
 
 /**

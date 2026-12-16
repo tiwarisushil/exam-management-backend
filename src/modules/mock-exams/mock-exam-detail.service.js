@@ -2,13 +2,20 @@ import { subjectQuestionTargetCheck } from '#modules/exams/subject-question-targ
 import { resolveMarks, totalMarksOf } from '#modules/exams/marking.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
-import { publishedPaperForExport } from '#modules/exams/paper-questions.service.js';
-import { authorMockFilter, paperQuestions, toMockExamAuthorView } from '#modules/mock-exams/mock-exam-rules.js';
+import {
+  curriculumReadiness,
+  publishedPaperForExport,
+} from '#modules/exams/paper-questions.service.js';
+import {
+  authorMockFilter,
+  paperQuestions,
+  toMockExamAuthorView,
+} from '#modules/mock-exams/mock-exam-rules.js';
 import { ApiError } from '#utils/api-error.js';
 
 /** Full mock exam with the paper expanded by section, for the builder screens. */
 export async function getMockExam(id, { paperExport = false, user } = {}) {
-  const mockExam = await MockExam.findOne({ _id: id, ...authorMockFilter(user) })
+  const mockExam = await MockExam.findOne({ _id: id, ...(await authorMockFilter(user)) })
     .populate('subjectIds', 'code name isActive')
     .populate('boardId', 'code name isActive')
     .populate('boardIds', 'code name isActive')
@@ -21,12 +28,17 @@ export async function getMockExam(id, { paperExport = false, user } = {}) {
     const published = await publishedPaperForExport(mockExam, MockExamSnapshot, 'mockExamId');
     if (published) return published;
   }
-  return toMockExamDetail(mockExam);
+  return toMockExamDetail(mockExam, user);
 }
 
-async function toMockExamDetail(mockExam) {
-  const json = toMockExamAuthorView(mockExam);
-  const questions = await paperQuestions(mockExam, { full: true });
+async function toMockExamDetail(mockExam, user) {
+  const json = toMockExamAuthorView(mockExam, user);
+  let questions = await paperQuestions(mockExam, { full: true });
+  if (user?.role === 'teacher') {
+    // A bank question can change subjects after it was added. Leave its slot removable.
+    const subjects = new Set(mockExam.subjectIds.map((subject) => subject.id));
+    questions = questions.filter((question) => subjects.has(question.subjectId?.id));
+  }
   const byId = new Map(questions.map((question) => [question.id, question]));
 
   const sections = mockExam.sections.map((section) => {
@@ -52,6 +64,7 @@ async function toMockExamDetail(mockExam) {
       id: section.id,
       title: section.title,
       instructions: section.instructions ?? '',
+      ...(section.questionLimit != null && { questionLimit: section.questionLimit }),
       marksPerQuestion: section.marksPerQuestion,
       negativeMarksPerQuestion: section.negativeMarksPerQuestion,
       questionCount: entries.length,
@@ -67,7 +80,11 @@ async function toMockExamDetail(mockExam) {
     questionCount: mockExam.questions.length,
     sections,
     paperSummary: summarizePaper(sections),
-    readiness: await getPublishReadiness(mockExam),
+    readiness: await curriculumReadiness(
+      mockExam,
+      questions,
+      await getPublishReadiness(mockExam, questions),
+    ),
   };
 }
 

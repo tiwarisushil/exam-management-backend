@@ -4,6 +4,7 @@ import { after, before, beforeEach, describe, it } from './helpers/tenant.js';
 import request from 'supertest';
 
 import { ROLES } from '#config/constants.js';
+import { Question } from '#modules/questions/question.model.js';
 import { Topic } from '#modules/topics/topic.model.js';
 import { createSubject, createUser } from './helpers/factories.js';
 import { app, expectStatus, prefix, setupTestEnv, teardownTestEnv } from './helpers/test-env.js';
@@ -96,6 +97,50 @@ describe('topics', () => {
     const other = expectStatus(await request(app).get(url).set(auth(otherTeacherToken)), 200);
     assert.equal(other.body.data.length, 1);
     assert.equal(other.body.data[0].name, 'Optics');
+  });
+
+  it('counts tagged questions for each topic on demand, excluding the recycle bin', async () => {
+    const { user: admin } = await createUser({ role: ROLES.ADMIN });
+    const [algebra, equations] = await Topic.create(
+      ['Algebra', 'Equations', 'Geometry'].map((name) => ({
+        subjectId: math.id,
+        createdBy: admin.id,
+        name,
+      })),
+    );
+    const base = {
+      subjectId: math.id,
+      createdBy: admin.id,
+      type: 'fill_blank',
+      stem: 'Solve x + 2 = 3.',
+      correctAnswer: ['1'],
+    };
+    await Question.create([
+      { ...base, topicIds: [algebra.id, equations.id] },
+      { ...base, topicIds: [algebra.id], isActive: false },
+      { ...base, topicIds: [equations.id], deletedAt: new Date() },
+    ]);
+
+    const list = () => request(app).get(url).set(auth(teacherToken));
+    const { body } = await list().query({ includeQuestionCounts: true }).expect(200);
+    assert.deepEqual(body.data.map(({ name, questionCount }) => [name, questionCount]), [
+      ['Algebra', 2],
+      ['Equations', 1],
+      ['Geometry', 0],
+    ]);
+    const withoutCounts = await list().expect(200);
+    assert.equal(withoutCounts.body.data[0].questionCount, undefined);
+
+    const most = await list().query({ sort: '-questionCount', limit: 1 }).expect(200);
+    assert.equal(most.body.data[0].name, 'Algebra');
+    assert.equal(most.body.meta.total, 3);
+
+    const fewest = await list().query({ sort: 'questionCount', limit: 1 }).expect(200);
+    assert.equal(fewest.body.data[0].name, 'Geometry');
+    assert.equal(fewest.body.data[0].questionCount, 0);
+
+    const second = await list().query({ sort: 'questionCount', limit: 1, page: 2 }).expect(200);
+    assert.equal(second.body.data[0].name, 'Equations');
   });
 
   it('enforces unique names per subject', async () => {

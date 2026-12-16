@@ -11,6 +11,7 @@ import { softDeletePlugin } from '#utils/soft-delete.js';
 const topicSchema = new Schema(
   {
     subjectId: { type: Schema.Types.ObjectId, ref: 'Subject', required: true },
+    parentId: { type: Schema.Types.ObjectId, ref: 'Topic', immutable: true },
     name: { type: String, required: true, trim: true, maxlength: 120 },
     description: { type: String, trim: true, maxlength: 500 },
     isActive: { type: Boolean, default: true },
@@ -24,6 +25,7 @@ topicSchema.plugin(softDeletePlugin);
 
 // Name is unique per subject (including archived rows still in the collection).
 topicSchema.index({ organisationId: 1, subjectId: 1, name: 1 }, { unique: true });
+topicSchema.index({ organisationId: 1, parentId: 1, name: 1 });
 topicSchema.index({ organisationId: 1, subjectId: 1, isActive: 1, name: 1 });
 
 topicSchema.index({ organisationId: 1, isActive: 1 });

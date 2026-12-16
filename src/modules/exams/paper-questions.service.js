@@ -1,3 +1,5 @@
+import { assertCoverage } from '#modules/exams/blueprint.js';
+import { curriculumCatalog, resolvePath } from '#modules/questions/curriculum.js';
 import { PaperQuestionSnapshot } from '#modules/exams/paper-question-snapshot.model.js';
 import { inPlatformScope, withPlatformScope } from '#modules/organisations/platform-scope.js';
 import { PlatformQuestion, questionBankForScope } from '#modules/questions/question.model.js';
@@ -6,7 +8,7 @@ import { ApiError } from '#utils/api-error.js';
 import { EXAM_STATUS } from '#config/constants.js';
 
 export const PAPER_QUESTION_FIELDS =
-  'type stem stemText media options optionsInImage difficulty subjectId classIds boardIds isActive tags';
+  'type stem stemText media options optionsInImage difficulty primaryTopicId primarySubtopicId topicIds subjectId classIds boardIds isActive tags';
 
 /** Resolve immutable subject labels for local and copied global-bank questions. */
 export async function loadQuestionSubjectSnapshots(questions) {
@@ -20,13 +22,13 @@ export async function loadQuestionSubjectSnapshots(questions) {
   const [localSubjects, globalSubjects] = await Promise.all([
     localIds.length
       ? Subject.find({ _id: { $in: localIds } })
-          .select('code name')
+          .select('code name isActive')
           .lean()
       : [],
     globalIds.length
       ? withPlatformScope(() =>
           Subject.find({ _id: { $in: globalIds } })
-            .select('code name')
+            .select('code name isActive')
             .lean()
             .exec(),
         )
@@ -36,6 +38,27 @@ export async function loadQuestionSubjectSnapshots(questions) {
   for (const subject of localSubjects) snapshots.set(`local:${subject.id ?? subject._id}`, subject);
   for (const subject of globalSubjects)
     snapshots.set(`global:${subject.id ?? subject._id}`, subject);
+  for (const global of [false, true]) {
+    const rows = questions.filter((q) => (q.source === 'global') === global);
+    if (!rows.length) continue;
+    const catalog = global
+      ? await withPlatformScope(() => curriculumCatalog(rows))
+      : await curriculumCatalog(rows);
+    for (const q of rows) {
+      const subject = snapshots.get((global ? 'global:' : 'local:') + subjectIdOf(q));
+      if (!subject?.isActive) throw ApiError.unprocessable('Choose an active subject.');
+      const path = resolvePath(q, catalog);
+      snapshots.set('path:' + q._id, {
+        sourceQuestionId: q.sourceQuestionId ?? q._id,
+        curriculumSource: global || inPlatformScope() ? 'global' : 'organisation',
+        topicId: path.primaryTopicId,
+        topicName: catalog.get(path.primaryTopicId).name,
+        subtopicId: path.primarySubtopicId,
+        subtopicName: catalog.get(path.primarySubtopicId)?.name,
+        difficulty: q.difficulty,
+      });
+    }
+  }
   return snapshots;
 }
 
@@ -46,8 +69,39 @@ export function questionSubjectSnapshot(question, snapshots) {
   const subject = snapshots.get(`${source}:${String(subjectId)}`);
   return {
     subjectId,
+    ...snapshots.get('path:' + question._id),
     ...(subject?.name ? { subjectName: subject.name } : {}),
     ...(subject?.code ? { subjectCode: subject.code } : {}),
+  };
+}
+
+export async function curriculumReadiness(paper, questions, readiness) {
+  if (paper.status !== EXAM_STATUS.DRAFT || !questions.length) return readiness;
+
+  const check = {
+    code: 'CURRICULUM_READY',
+    label: 'Question classifications and blueprint targets are valid',
+    passed: true,
+  };
+  try {
+    const snapshots = await loadQuestionSubjectSnapshots(questions);
+    assertCoverage(
+      paper,
+      questions.map((question) => ({
+        questionId: question._id,
+        ...questionSubjectSnapshot(question, snapshots),
+      })),
+    );
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    check.passed = false;
+    check.label = error.message;
+  }
+
+  return {
+    ...readiness,
+    ready: readiness.ready && check.passed,
+    checks: [...readiness.checks, check],
   };
 }
 
@@ -65,6 +119,7 @@ export async function publishedPaperForExport(exam, Snapshot, idField) {
   return {
     title: exam.title,
     description: exam.description,
+    printHeader: exam.toJSON().printHeader ?? null,
     durationMinutes: snapshot.durationMinutes,
     totalMarks: snapshot.totalMarks,
     sections: snapshot.sections.map((section) => ({
@@ -119,7 +174,13 @@ export async function paperQuestions(paper, { full = false, answers = false } = 
     ...privateQuestions,
     ...copies.map((copy) => {
       const id = String(copy._id);
-      const publicContent = { ...copy.content, id, isActive: true, source: 'global' };
+      const publicContent = {
+        ...copy.content,
+        sourceQuestionId: copy.sourceQuestionId,
+        id,
+        isActive: true,
+        source: 'global',
+      };
       return {
         ...publicContent,
         _id: copy._id,

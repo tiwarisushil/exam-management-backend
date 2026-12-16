@@ -26,6 +26,13 @@ const snapshotQuestionSchema = new Schema(
   {
     questionId: { type: Schema.Types.ObjectId, ref: 'Question', required: true },
     subjectId: { type: Schema.Types.ObjectId, ref: 'Subject' },
+    topicId: Schema.Types.ObjectId,
+    topicName: String,
+    subtopicId: Schema.Types.ObjectId,
+    subtopicName: String,
+    sourceQuestionId: Schema.Types.ObjectId,
+    curriculumSource: String,
+    difficulty: String,
     subjectName: { type: String },
     subjectCode: { type: String },
     sectionId: { type: Schema.Types.ObjectId, required: true },

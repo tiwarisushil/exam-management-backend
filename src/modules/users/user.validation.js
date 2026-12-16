@@ -2,6 +2,7 @@ import { DATE_FIELDS, withDateRange } from '#utils/date-range.js';
 import { z } from 'zod';
 
 import { ROLE_VALUES } from '#config/constants.js';
+import { detectImageType, readDimensions } from '#modules/media/s3-storage.js';
 import { USER_STATUS } from '#modules/users/user.model.js';
 import { paginationQuerySchema, sortSchema } from '#utils/pagination.js';
 import { emailSchema, objectIdSchema, passwordSchema } from '#utils/validators.js';
@@ -12,11 +13,45 @@ export const attemptHistoryQuerySchema = withDateRange(z.object({}), DATE_FIELDS
 
 const organisationRoles = ROLE_VALUES.filter((role) => role !== 'individual');
 
+// The client resizes the selected photo before sending it with the account.
+const photoPrefix = 'data:image/jpeg;base64,';
+function isTeacherPhoto(value) {
+  if (value.length > 65536 || !value.startsWith(photoPrefix)) return false;
+  const data = value.slice(photoPrefix.length);
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.toString('base64') !== data || detectImageType(bytes)?.type !== 'image/jpeg') {
+    return false;
+  }
+  const { width, height } = readDimensions(bytes, 'image/jpeg');
+  const endsWithJpegMarker = bytes.readUInt16BE(bytes.length - 2) === 0xffd9;
+  return width > 0 && width <= 192 && height > 0 && height <= 192 && endsWithJpegMarker;
+}
+
+const teacherDetails = z.object({
+  phone: z
+    .string()
+    .trim()
+    .max(30)
+    .refine(
+      (value) => /^\+?[\d ().-]+$/.test(value) && /^\d{7,15}$/.test(value.replace(/\D/g, '')),
+      'Enter a phone number with 7 to 15 digits',
+    ),
+  qualifications: z.string().trim().min(1).max(300),
+  designation: z.string().trim().min(1).max(100),
+  experienceYears: z.number().min(0).max(100),
+  photo: z
+    .string()
+    .max(65536)
+    .refine(isTeacherPhoto, 'Choose a valid teacher photo')
+    .describe('JPEG data URL up to 192 × 192 pixels'),
+});
+
 export const createUserSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   email: emailSchema.optional(),
   password: passwordSchema.optional(),
   role: z.enum(organisationRoles),
+  ...teacherDetails.partial().shape,
   subjects: z.array(objectIdSchema).max(50).optional(),
   classes: z.array(objectIdSchema).max(50).optional(),
   batch: z.string().trim().max(50).optional(),
@@ -56,6 +91,9 @@ export const bulkCreateStudentsSchema = z.object({
 export const updateUserSchema = z
   .object({
     fullName: z.string().trim().min(2).max(120),
+    ...Object.fromEntries(
+      Object.entries(teacherDetails.shape).map(([key, schema]) => [key, schema.nullable()]),
+    ),
     role: z.enum(organisationRoles),
     status: z.enum(Object.values(USER_STATUS)),
     subjects: z.array(objectIdSchema).max(50),

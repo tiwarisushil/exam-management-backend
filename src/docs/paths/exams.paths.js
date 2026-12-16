@@ -12,10 +12,13 @@ import {
   createExamSchema,
   idParamSchema,
   listExamsQuerySchema,
+  randomPaperQuestionsSchema,
+  randomPaperTopicCountsSchema,
   setExamAssignmentsSchema,
   setExamPaperSchema,
   updateExamSchema,
 } from '#modules/exams/exam.validation.js';
+import { printHeaderSchema } from '#modules/exams/print-header.js';
 import { listResultsQuerySchema } from '#modules/reports/report.validation.js';
 
 const TAG = 'Exams';
@@ -162,6 +165,48 @@ export const examPaths = {
     },
   },
 
+  '/exams/{id}/paper/random-topics': {
+    get: {
+      tags: [TAG],
+      summary: 'List draft exam topics with eligible question counts',
+      parameters: idParameters,
+      responses: {
+        200: arrayResponse('Topic availability.', ref('Topic')),
+        ...commonErrors,
+        ...notFound,
+        ...conflict,
+      },
+    },
+    post: {
+      tags: [TAG],
+      summary: 'Count questions by topic using the selection filters',
+      parameters: idParameters,
+      requestBody: jsonBody(randomPaperTopicCountsSchema),
+      responses: {
+        200: arrayResponse('Filtered topic availability.', ref('Topic')),
+        ...commonErrors,
+        ...notFound,
+        ...conflict,
+      },
+    },
+  },
+  '/exams/{id}/paper/random-questions': {
+    post: {
+      tags: [TAG],
+      summary: 'Bulk select eligible questions for a draft exam',
+      description:
+        'Use source all and subjectCounts to draw exact quantities per subject from the selected topics in both banks. Global results retain their source when added to the draft. A question can fill only one requested slot. The draft is saved through the paper endpoint after review.',
+      parameters: idParameters,
+      requestBody: jsonBody(randomPaperQuestionsSchema),
+      responses: {
+        200: arrayResponse('Selected questions without answer keys.', ref('Question')),
+        ...commonErrors,
+        ...notFound,
+        ...conflict,
+        ...badRequest,
+      },
+    },
+  },
   '/exams/{id}/paper': {
     put: {
       tags: [TAG],
@@ -170,6 +215,7 @@ export const examPaths = {
         'Draft only. Replaces the whole paper in one call: the marking scheme, the ordered',
         'sections and the ordered questions in each. Questions must exist, be active, belong',
         'to one of the exam subjects and appear only once in the paper.',
+        'Section question limits cap each section. Their sum cannot exceed the total of the subject question targets. Older payloads can omit limits for the server to allocate.',
         '',
         '**Exactly one marking scheme applies to a paper:**',
         '',
@@ -208,6 +254,30 @@ export const examPaths = {
         200: successResponse('Paper replaced.', ref('ExamDetail')),
         ...badRequest,
         ...conflict,
+        ...commonErrors,
+        ...notFound,
+      },
+    },
+  },
+  '/exams/{id}/print-header': {
+    patch: {
+      tags: [TAG],
+      summary: 'Set the header printed on the offline paper PDF',
+      description:
+        'Requires `exam:manage`. Replaces the heading, subtitle, time, maximum marks and note shown at the top of the printed paper. Allowed in any status because it does not change the published paper.',
+      parameters: idParameters,
+      requestBody: jsonBody(printHeaderSchema, {
+        example: {
+          title: 'Design of Question Paper',
+          subtitle: 'Mathematics - Class X',
+          time: 'Three hours',
+          maxMarks: '80',
+          note: 'Weightage and distribution of marks over different dimensions of the question paper shall be as follows:',
+        },
+      }),
+      responses: {
+        200: successResponse('Saved print header.', { type: 'object' }),
+        ...badRequest,
         ...commonErrors,
         ...notFound,
       },

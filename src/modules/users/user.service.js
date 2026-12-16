@@ -18,7 +18,7 @@ import { Question } from '#modules/questions/question.model.js';
 import { Result } from '#modules/reports/result.model.js';
 import { Setting } from '#modules/settings/setting.model.js';
 import { Subject } from '#modules/subjects/subject.model.js';
-import { User, USER_STATUS } from '#modules/users/user.model.js';
+import { TEACHER_FIELDS, TEACHER_SELECTION, User, USER_STATUS } from '#modules/users/user.model.js';
 import { ApiError } from '#utils/api-error.js';
 import { toMongoPagination } from '#utils/pagination.js';
 import { hashPassword } from '#utils/password.js';
@@ -78,6 +78,7 @@ export async function listUsers(query) {
 
 export async function getUser(id) {
   const user = await User.findById(id)
+    .select(TEACHER_SELECTION)
     .populate('subjects', 'code name')
     .populate('classes', 'code name');
   if (!user) throw ApiError.notFound('User not found');
@@ -101,7 +102,14 @@ async function serializeUsers(users) {
   return rows;
 }
 
+function assertTeacherFields(role, payload) {
+  if (role !== ROLES.TEACHER && TEACHER_FIELDS.some((field) => field in payload)) {
+    throw ApiError.badRequest('Teacher details can only be set on teacher accounts');
+  }
+}
+
 export async function createUser(payload) {
+  assertTeacherFields(payload.role, payload);
   if (payload.role === ROLES.STUDENT && !payload.email && !(payload.registrationNumber && payload.dateOfBirth)) {
     throw ApiError.badRequest('Email is optional only with registration number and date of birth');
   }
@@ -135,6 +143,7 @@ export async function createUser(payload) {
     const user = await User.create({
       fullName: payload.fullName,
       email: payload.email,
+      ...Object.fromEntries(TEACHER_FIELDS.map((field) => [field, payload[field]])),
       registrationNumber,
       ...(payload.dateOfBirth && {
         dateOfBirthHash: await hashPassword(payload.dateOfBirth),
@@ -211,12 +220,13 @@ export async function bulkCreateStudents({ classId, batch, students }) {
 
 export async function updateUser(id, payload, actor) {
   const result = await transaction(async () => {
-    const user = await User.findById(id);
+    const user = await User.findById(id).select(TEACHER_SELECTION);
     if (!user) throw ApiError.notFound('User not found');
 
     const wasSeat = isSeat(user);
     const previousRole = user.role;
     const nextRole = payload.role ?? previousRole;
+    assertTeacherFields(nextRole, payload);
     if (nextRole !== ROLES.STUDENT && (!user.email || (previousRole === ROLES.STUDENT && !payload.password))) {
       throw ApiError.badRequest('Email and password are required for staff accounts');
     }
@@ -282,6 +292,9 @@ export async function updateUser(id, payload, actor) {
     if (previousRole === ROLES.STUDENT && nextRole !== previousRole)
       await reserveCustomBatches([user.batch]);
     Object.assign(user, rest);
+    for (const field of TEACHER_FIELDS) {
+      if (nextRole !== ROLES.TEACHER || payload[field] === null) user[field] = undefined;
+    }
     if (password) user.passwordHash = await hashPassword(password);
 
     // Role changes must not leave stale scope behind.

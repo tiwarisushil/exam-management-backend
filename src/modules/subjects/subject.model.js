@@ -15,6 +15,7 @@ const subjectSchema = new Schema(
       maxlength: 20,
     },
     name: { type: String, required: true, trim: true, maxlength: 120 },
+    thumbnailUrl: String,
     description: { type: String, trim: true, maxlength: 500 },
     isActive: { type: Boolean, default: true },
     organisationIds: { type: [Schema.Types.ObjectId], select: false, default: undefined },

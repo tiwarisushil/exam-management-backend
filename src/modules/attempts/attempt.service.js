@@ -1,3 +1,4 @@
+import { placement } from '#modules/learning/performance.js';
 import { randomBytes } from 'node:crypto';
 
 import {
@@ -77,7 +78,12 @@ export async function listMine(user) {
 
   const [exams, mocks, attempts] = await Promise.all([
     examIds.length
-      ? Exam.find({ _id: { $in: examIds }, status: EXAM_STATUS.PUBLISHED, accessMode: 'platform', excludedStudentIds: { $ne: student._id } })
+      ? Exam.find({
+          _id: { $in: examIds },
+          status: EXAM_STATUS.PUBLISHED,
+          accessMode: 'platform',
+          excludedStudentIds: { $ne: student._id },
+        })
           .select(
             'title thumbnailUrl scheduleStart scheduleEnd durationMinutes totalMarks description resultsPublishedAt',
           )
@@ -223,6 +229,7 @@ export async function startAttempt(examId, user) {
     );
 
     return ExamAttempt.create({
+      ...(await placement(student)),
       sourceType: ATTEMPT_SOURCE.EXAM,
       examId: exam._id,
       studentId: user.id,
@@ -285,6 +292,7 @@ export async function startMockAttempt(mockExamId, user) {
     const serverEndAt = new Date(startAt.getTime() + durationMs);
 
     return ExamAttempt.create({
+      ...(await placement(student)),
       sourceType: ATTEMPT_SOURCE.MOCK_EXAM,
       mockExamId: currentMock._id,
       studentId: student._id,
@@ -352,7 +360,12 @@ export async function getPaper(attemptId, user) {
       latest.set(questionId, { questionId, value: payload.value ?? null, savedAt });
     }
   }
-  const savedAnswers = [...latest.values()];
+  for (const key of attempt.activeSeconds?.keys() ?? [])
+    if (!latest.has(key)) latest.set(key, { questionId: key, value: null, savedAt: null });
+  const savedAnswers = [...latest.values()].map((r) => ({
+    ...r,
+    timeSpentSeconds: attempt.activeSeconds?.get(r.questionId),
+  }));
 
   return {
     attemptId: attempt.id,
@@ -472,7 +485,9 @@ export async function saveAnswers(attemptId, body, user) {
   assertInProgress(attempt);
 
   const allowed = await loadQuestionIds(attempt);
-  const invalid = body.answers.filter((entry) => !allowed.has(entry.questionId));
+  const invalid = [...body.answers, ...(body.timing ?? [])].filter(
+    (entry) => !allowed.has(entry.questionId),
+  );
   if (invalid.length > 0) {
     throw ApiError.badRequest('One or more answers are not on this paper', {
       code: 'UNKNOWN_QUESTION',
@@ -503,6 +518,15 @@ export async function saveAnswers(attemptId, body, user) {
       code: 'ATTEMPT_NOT_IN_PROGRESS',
     });
 
+  const timing = (body.timing ?? []).map((a) => [
+    'activeSeconds.' + a.questionId,
+    Math.min(a.seconds, Math.ceil((Date.now() - attempt.startAt) / 1000)),
+  ]);
+  if (timing.length)
+    await ExamAttempt.updateOne(
+      { _id: attempt._id, status: ATTEMPT_STATUS.IN_PROGRESS },
+      { $max: Object.fromEntries(timing) },
+    );
   if (changed > 0) {
     await answerFlushQueue()
       .add(
@@ -561,7 +585,8 @@ export async function getStatus(attemptId, user) {
   if (
     attempt.status === ATTEMPT_STATUS.IN_PROGRESS &&
     String(attempt.studentId) === String(user.id) &&
-    paper && isExcludedFromPaper(paper, user.id)
+    paper &&
+    isExcludedFromPaper(paper, user.id)
   ) {
     throw paperAccessRevoked();
   }
@@ -674,7 +699,7 @@ export async function flushAnswersToMongo(attemptId, { enqueueGrade = false } = 
     await gradingQueue().add(
       'grade',
       { attemptId: attempt.id },
-      { jobId: `grade-${attempt.id}`, removeOnComplete: true, removeOnFail: true },
+      { jobId: `grade-${attempt.id}`, attempts: 3, removeOnComplete: true, removeOnFail: true },
     );
   }
 
@@ -825,6 +850,7 @@ export async function enqueueAttemptGrading(attempt) {
       { attemptId: attempt.id, enqueueGrade: true },
       {
         jobId: `flush-submit-${attempt.id}`,
+        attempts: 3,
         priority: 1,
         removeOnComplete: true,
         removeOnFail: true,

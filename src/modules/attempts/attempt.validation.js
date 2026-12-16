@@ -21,19 +21,24 @@ const answerValueSchema = z.union([
 ]);
 
 /** Batch autosave payload (docs/05). Kept small to survive 20k concurrent saves. */
-export const saveAnswersSchema = z.object({
-  answers: z
-    .array(
-      z.object({
-        questionId: objectId,
-        value: answerValueSchema,
-        savedAt: z.coerce.date().optional(),
-      }),
-    )
-    .min(1)
-    .max(100),
-  clientSavedAt: z.coerce.date(),
-});
+export const saveAnswersSchema = z
+  .object({
+    answers: z
+      .array(
+        z.object({
+          questionId: objectId,
+          value: answerValueSchema,
+          savedAt: z.coerce.date().optional(),
+        }),
+      )
+      .max(100),
+    timing: z
+      .array(z.object({ questionId: objectId, seconds: z.number().int().min(0).max(604800) }))
+      .max(100)
+      .optional(),
+    clientSavedAt: z.coerce.date(),
+  })
+  .refine((data) => data.answers.length || data.timing?.length, 'Provide answers or active time');
 
 export const submitSchema = z.object({
   idempotencyKey: z.string().trim().min(8).max(128).optional(),

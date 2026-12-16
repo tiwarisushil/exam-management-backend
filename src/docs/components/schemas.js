@@ -13,6 +13,11 @@ const objectId = {
 };
 
 const timestamp = { type: 'string', format: 'date-time' };
+const teacherPhoto = {
+  type: 'string',
+  maxLength: 65536,
+  description: 'Teacher photo as a JPEG data URL up to 192 × 192 pixels.',
+};
 
 /**
  * Response-side schemas. Request-side schemas are generated from the Zod
@@ -86,6 +91,11 @@ export const schemas = {
       id: objectId,
       fullName: { type: 'string', example: 'Asha Rao' },
       email: { type: 'string', format: 'email', example: 'asha.rao@exam.local' },
+      phone: { type: 'string', maxLength: 30 },
+      qualifications: { type: 'string', maxLength: 300, example: 'M.Sc. Mathematics, B.Ed.' },
+      designation: { type: 'string', maxLength: 100, example: 'Senior teacher' },
+      experienceYears: { type: 'number', minimum: 0, maximum: 100, example: 4.5 },
+      photo: teacherPhoto,
       role: { type: 'string', enum: ROLE_VALUES },
       status: { type: 'string', enum: ['active', 'disabled'] },
       isActive: { type: 'boolean' },
@@ -173,11 +183,22 @@ export const schemas = {
     description:
       'Chapter / curriculum topic within a subject. No separate code — identified by name under its subject.',
     properties: {
+      subtopicCount: {
+        type: 'integer',
+        minimum: 0,
+        description: 'Direct child count returned for top-level topics with question counts.',
+      },
       id: objectId,
+      parentId: {oneOf: [objectId, {type:'object',properties:{id:objectId,name:{type:'string'}}}]},
       subjectId: {
         oneOf: [objectId, { $ref: '#/components/schemas/SubjectRef' }],
       },
       name: { type: 'string', example: 'Quadratic equations' },
+      questionCount: {
+        type: 'integer',
+        minimum: 0,
+        description: 'Tagged questions outside the recycle bin. Returned when requested or used for sorting on the topics list.',
+      },
       description: { type: 'string', nullable: true },
       isActive: { type: 'boolean' },
       createdBy: objectId,
@@ -340,6 +361,7 @@ export const schemas = {
       media: { type: 'array', items: { $ref: '#/components/schemas/Media' } },
       options: { type: 'array', items: { $ref: '#/components/schemas/QuestionOption' } },
       difficulty: { type: 'string', enum: ['easy', 'medium', 'hard'] },
+      aiGenerated: { type: 'boolean', description: 'Set on questions created with AI generation.' },
       tags: { type: 'array', items: { type: 'string' } },
       createdBy: objectId,
       isActive: { type: 'boolean' },
@@ -720,6 +742,7 @@ export const schemas = {
     properties: {
       id: objectId,
       fullName: { type: 'string' },
+      photo: teacherPhoto,
       email: { type: 'string', format: 'email' },
       status: { type: 'string', enum: ['active', 'disabled'] },
       lastLoginAt: { ...timestamp, nullable: true },

@@ -46,6 +46,8 @@ const questionSchema = new Schema(
     boardIds: [{ type: Schema.Types.ObjectId, ref: 'Board' }],
 
     // Curriculum topics within the question's subject. A question may cover several.
+    primaryTopicId: { type: Schema.Types.ObjectId, ref: 'Topic' },
+    primarySubtopicId: { type: Schema.Types.ObjectId, ref: 'Topic' },
     topicIds: [{ type: Schema.Types.ObjectId, ref: 'Topic' }],
 
     // Text, diagrams (geometry, biology, chemistry), or both; at least one is required.
@@ -72,6 +74,7 @@ const questionSchema = new Schema(
 
     difficulty: { type: String, enum: ['easy', 'medium', 'hard'], default: 'medium' },
     tags: [{ type: String, trim: true, lowercase: true }],
+    aiGenerated: { type: Boolean, select: false },
 
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User' },
@@ -90,6 +93,10 @@ questionSchema.index({ organisationId: 1, createdBy: 1, createdAt: -1 });
 // The list is sorted newest first, with or without a subject filter. Without these,
 // Mongo sorts every matching question in memory, which fails past a size limit.
 questionSchema.index({ organisationId: 1, updatedAt: -1 });
+questionSchema.index(
+  { organisationId: 1, aiGenerated: 1, updatedAt: -1 },
+  { partialFilterExpression: { aiGenerated: true } },
+);
 questionSchema.index({ organisationId: 1, createdAt: -1 });
 questionSchema.index({ organisationId: 1, subjectId: 1, updatedAt: -1 });
 
@@ -118,6 +125,7 @@ questionSchema.index({ organisationId: 1, type: 1 });
 questionSchema.index({ organisationId: 1, classIds: 1 });
 questionSchema.index({ organisationId: 1, boardIds: 1 });
 questionSchema.index({ organisationId: 1, topicIds: 1 });
+questionSchema.index({ organisationId: 1, primaryTopicId: 1, primarySubtopicId: 1, difficulty: 1 });
 questionSchema.index({ organisationId: 1, difficulty: 1 });
 questionSchema.index({ organisationId: 1, isActive: 1 });
 

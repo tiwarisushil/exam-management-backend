@@ -91,7 +91,11 @@ const BIN_TYPES = {
       title: item.name,
       subtitle: `Topic · ${item.subjectId?.code ?? 'Unknown subject'}`,
     }),
-    ensureCanRestore: (item) => assertSubjectsExist([item.subjectId], 'topic'),
+    ensureCanRestore: async (item) => {
+      await assertSubjectsExist([item.subjectId], 'topic');
+      if (item.parentId && !(await Topic.exists({_id:item.parentId, subjectId:item.subjectId, isActive:true, parentId:null})))
+        throw ApiError.conflict('Restore the parent topic first');
+    },
     purge: (item) => purgeTopic(item),
   },
 
