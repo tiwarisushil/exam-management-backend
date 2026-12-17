@@ -1,4 +1,8 @@
 import console from 'node:console';
+import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
+import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 // Run from backend/ with the deployed backend dependencies and .env.
 // node seed-smarttest.mjs [--apply]  (no flag = read-only preview)
 import mongoose from 'mongoose';
@@ -147,7 +151,62 @@ function items(unit, n) {
       ];
 }
 
-async function seed(session) {
+const covers = new Map();
+function cover(i, unit, slot) {
+  const key = [i, unit, slot].join('-');
+  if (!covers.has(key)) {
+    const Body = readFileSync(new URL('./smarttest-covers/' + key + '.png', import.meta.url));
+    assert(
+      Body.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
+        Body.readUInt32BE(16) === 960 &&
+        Body.readUInt32BE(20) === 540,
+      'Invalid cover ' + key,
+    );
+    const file = 's3-' + createHash('sha256').update(Body).digest('hex') + '.png';
+    const path = 'thumbnails/' + scope + '/' + file;
+    covers.set(key, {
+      Body,
+      Key: 'exam-media/' + path,
+      url: 'https://apismarttest.iiae.in/api/v1/media/' + path,
+    });
+  }
+  return covers.get(key).url;
+}
+async function upload(urls) {
+  assert(
+    env.S3_MEDIA_BUCKET && env.AWS_REGION,
+    'Configure S3_MEDIA_BUCKET and AWS_REGION on the VPS.',
+  );
+  const client = new S3Client({ region: env.AWS_REGION });
+  try {
+    for (const { Body, Key, url } of covers.values()) {
+      if (!urls.includes(url)) continue;
+      try {
+        await client.send(
+          new PutObjectCommand({
+            Bucket: env.S3_MEDIA_BUCKET,
+            Key,
+            Body,
+            ContentType: 'image/png',
+            IfNoneMatch: '*',
+          }),
+        );
+      } catch (e) {
+        if (e.$metadata?.httpStatusCode !== 412) throw e;
+      }
+      const response = await globalThis.fetch(url, {
+        signal: globalThis.AbortSignal.timeout(15000),
+      });
+      assert(
+        response.ok && Body.equals(Buffer.from(await response.arrayBuffer())),
+        'Cover unavailable through the production API. Check S3 and the media route.',
+      );
+    }
+  } finally {
+    client.destroy();
+  }
+}
+async function seed(session, verified) {
   const now = new Date();
   const plan = new Map();
   const read = (Model, filter) =>
@@ -255,6 +314,7 @@ async function seed(session) {
         }
         const sectionId = id('section/' + key);
         const mock = await stage(MockExam, 'mock/' + key, {
+          thumbnailUrl: cover(i, unit, j + 1),
           title: name + ' · Set ' + (j + 1),
           description:
             'Quantitative aptitude mini mock. One mark per question. No negative marking.',
@@ -287,6 +347,7 @@ async function seed(session) {
         tests.push({ mockId: mock._id, trial: j === 0 });
       }
       await stage(MockTestBundle, 'bundle/' + unit + '/' + i, {
+        thumbnailUrl: cover(i, unit, 0),
         name,
         description: 'Two 12-minute quantitative aptitude practice sets with 10 questions each.',
         categoryIds: [category._id],
@@ -310,8 +371,35 @@ async function seed(session) {
     console.log(Model.modelName, rows.length, 'planned,', count, 'already present');
   }
   if (found === total) {
-    console.log('Already installed. No changes.');
-    return;
+    const missing = [];
+    for (const [Model, field] of [
+      [MockExam, 'title'],
+      [MockTestBundle, 'name'],
+    ]) {
+      for (const row of plan.get(Model)) {
+        const filter = {
+          organisationId: scope,
+          _id: row._id,
+          [field]: row[field],
+          deletedAt: null,
+          thumbnailUrl: { $in: [null, ''] },
+        };
+        if (await Model.collection.findOne(filter, { session, projection: { _id: 1 } })) {
+          missing.push(row.thumbnailUrl);
+          if (verified) {
+            assert(verified.includes(row.thumbnailUrl), 'Cover list changed. Rerun preview.');
+            const result = await Model.collection.updateOne(
+              filter,
+              { $set: { thumbnailUrl: row.thumbnailUrl } },
+              { session },
+            );
+            assert.equal(result.modifiedCount, 1);
+          }
+        }
+      }
+    }
+    console.log('Already installed. Missing covers on matching seed records:', missing.length);
+    return missing;
   }
   assert(found === 0, 'Partial seed detected. Stopping without changes.');
   for (const [Model, field] of [
@@ -329,10 +417,13 @@ async function seed(session) {
       'Existing ' + Model.modelName + ' conflicts with seed content. No changes.',
     );
   }
-  if (!apply) {
-    console.log('Preview only. Run again with --apply to insert.');
-    return;
-  }
+  const urls = Array.from(covers.values(), (item) => item.url);
+  assert.equal(urls.length, 30);
+  if (!verified) return urls;
+  assert(
+    urls.every((url) => verified.includes(url)),
+    'Seed state changed. Run preview again.',
+  );
   for (const [Model, rows] of plan) {
     const result = await Model.collection.insertMany(rows, { ordered: true, session });
     assert.equal(result.insertedCount, rows.length);
@@ -359,13 +450,21 @@ try {
     'Expected writable smarttest replica set rs0.',
   );
   console.log(apply ? 'APPLY' : 'PREVIEW', target);
-  await withPlatformScope(() =>
-    mongoose.connection.transaction(seed, {
-      readConcern: { level: 'snapshot' },
-      writeConcern: { w: 'majority' },
-    }),
-  );
-  console.log('Finished successfully.');
+  const run = (verified) =>
+    withPlatformScope(() =>
+      mongoose.connection.transaction((session) => seed(session, verified), {
+        readConcern: { level: 'snapshot' },
+        writeConcern: { w: 'majority' },
+      }),
+    );
+  const urls = await run();
+  console.log('Covers to attach:', urls.length);
+  if (!apply) console.log('Preview only. No uploads or database writes.');
+  else if (urls.length) {
+    await upload(urls);
+    await run(urls);
+    console.log('Database changes committed.');
+  } else console.log('No changes needed.');
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
