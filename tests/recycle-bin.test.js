@@ -247,7 +247,7 @@ describe('recycle bin', () => {
       assert.ok(await User.exists({ _id: admin.user.id }));
     });
 
-    it('signs a deleted account out and blocks login until it is restored', async () => {
+    it('signs a deleted account out and blocks login permanently', async () => {
       const { user: victim, email, password } = await createUser({ role: ROLES.TEACHER });
       const signedIn = expectStatus(
         await request(app).post(`${prefix}/auth/login`).send({ email, password }),
@@ -263,37 +263,25 @@ describe('recycle bin', () => {
       expectStatus(await request(app).post(`${prefix}/auth/login`).send({ email, password }), 401);
       expectStatus(await api().get(`/users/${victim.id}`), 404);
 
-      expectStatus(await api().post(`/recycle-bin/user/${victim.id}/restore`), 200);
-      expectStatus(await request(app).post(`${prefix}/auth/login`).send({ email, password }), 200);
+      expectStatus(await api().post(`/recycle-bin/user/${victim.id}/restore`), 422);
+      expectStatus(await api().get('/recycle-bin/user'), 422);
+      const summary = expectStatus(await api().get('/recycle-bin/summary'), 200);
+      assert.equal(Object.hasOwn(summary.body.data, 'user'), false);
     });
 
-    it('keeps what a deleted teacher created, and returns it with them', async () => {
-      const { user: author } = await createUser({ role: ROLES.TEACHER });
-      const subject = await createSubject({ code: 'BIN-U1', name: 'Teacher subject' });
-      const question = await newQuestion(subject, author.id);
-
-      expectStatus(await api().del(`/users/${author.id}`), 204);
-      assert.equal(String((await Question.findById(question.id)).createdBy), author.id);
-
-      expectStatus(await api().post(`/recycle-bin/user/${author.id}/restore`), 200);
-      const shown = expectStatus(await api().get(`/questions/${question.id}`), 200);
-      assert.equal(shown.body.data.createdBy.id, author.id);
-    });
-
-    it('does not let an email in the bin be used again', async () => {
+    it('allows reuse of a deleted email', async () => {
       const { user: gone, email } = await createUser({ role: ROLES.TEACHER });
       expectStatus(await api().del(`/users/${gone.id}`), 204);
 
-      const clash = expectStatus(
+      expectStatus(
         await api().post('/users', {
           fullName: 'Someone Else',
           email,
           password: 'Passw0rd!Strong',
           role: 'teacher',
         }),
-        409,
+        201,
       );
-      assert.equal(clash.body.error.code, 'EMAIL_TAKEN');
     });
 
     it('hands a teacher\u2019s work to the admin when deleted for good', async () => {
@@ -303,7 +291,6 @@ describe('recycle bin', () => {
       const exam = await newExam(author.id, { updatedBy: author.id });
 
       expectStatus(await api().del(`/users/${author.id}`), 204);
-      expectStatus(await api().del(`/recycle-bin/user/${author.id}`), 204);
 
       assert.equal(
         await User.exists({ _id: author.id }).setOptions({ includeDeleted: true }),
@@ -328,13 +315,12 @@ describe('recycle bin', () => {
         shuffleSeed: 'seed',
       });
 
-      expectStatus(await api().del(`/users/${attempted.id}`), 204);
       expectStatus(await api().del(`/users/${fresh.id}`), 204);
 
-      const blocked = expectStatus(await api().del(`/recycle-bin/user/${attempted.id}`), 409);
+      const blocked = expectStatus(await api().del(`/users/${attempted.id}`), 409);
       assert.equal(blocked.body.error.code, 'STUDENT_HAS_ATTEMPTS');
 
-      expectStatus(await api().del(`/recycle-bin/user/${fresh.id}`), 204);
+      assert.ok(await User.exists({ _id: attempted.id }));
       assert.equal(await User.exists({ _id: fresh.id }).setOptions({ includeDeleted: true }), null);
     });
   });
@@ -434,7 +420,6 @@ describe('recycle bin', () => {
       'question',
       'subject',
       'topic',
-      'user',
     ]);
   });
 });

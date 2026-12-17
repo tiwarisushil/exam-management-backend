@@ -211,7 +211,7 @@ describe('Individual learning and the Global bank', () => {
       .expect(status(200));
   });
 
-  it('lets only platform admins move an individual to the bin and restore it', async () => {
+  it('lets only platform admins permanently delete an individual', async () => {
     const { token } = await signup('remove@exam.test');
     const accounts = learning + '/accounts';
     const list = async () =>
@@ -229,8 +229,8 @@ describe('Individual learning and the Global bank', () => {
     await request(app)
       .post(learning + '/recycle-bin/user/' + id + '/restore')
       .set(superAdmin)
-      .expect(status(200));
-    assert.equal((await list())[0]._id, id);
+      .expect(status(422));
+    assert.deepEqual(await list(), []);
   });
 
   it('protects bundle trials and verifies one-time purchases across shared tests and archives', async (t) => {

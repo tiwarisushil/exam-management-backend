@@ -99,16 +99,17 @@ export const userPaths = {
 
     delete: {
       tags: [TAG],
-      summary: 'Move a user to the recycle bin',
+      summary: 'Permanently delete a user',
       description: [
-        'Requires `user:manage`. The account is hidden and signed out everywhere, but not removed:',
-        'everything it created stays linked to it, so restoring it from the recycle bin brings it',
-        'all back. You cannot delete your own account (`SELF_LOCKOUT`). To block login but keep the',
+        'Requires `user:manage`. Signs the user out and transfers staff work to you.',
+        'Students with attempts or results cannot be deleted (`STUDENT_HAS_ATTEMPTS`).',
+        'You cannot delete your own account (`SELF_LOCKOUT`). To block login but keep the',
         'account visible, disable it with `PATCH` and `status: "disabled"`.',
       ].join(' '),
       parameters: idParameters,
       responses: {
-        204: { description: 'Account moved to the recycle bin.' },
+        204: { description: 'Account permanently deleted.' },
+        409: { $ref: '#/components/responses/Conflict' },
         400: { $ref: '#/components/responses/BadRequest' },
         ...commonErrors,
         ...notFound,

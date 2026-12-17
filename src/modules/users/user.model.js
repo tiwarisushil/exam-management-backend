@@ -71,6 +71,7 @@ const userSchema = new Schema(
 
 toJsonPlugin(userSchema, { hide: ['passwordHash', 'googleSubject', 'dateOfBirthHash'] });
 userSchema.get('toJSON').schemaFieldsOnly = true;
+// Keep accounts deleted before permanent deletion was introduced hidden from login and lists.
 userSchema.plugin(softDeletePlugin);
 
 userSchema.index({ organisationId: 1, role: 1, batch: 1 });

@@ -27,7 +27,7 @@ export const update = asyncHandler(async (req, res) =>
   sendSuccess(res, await userService.updateUser(req.params.id, req.body, req.user)),
 );
 
-/** Moves the account to the recycle bin. To block login instead, PATCH "status": "disabled". */
+/** Permanently deletes the account. To block login instead, PATCH "status": "disabled". */
 export const remove = asyncHandler(async (req, res) => {
   await userService.deleteUser(req.params.id, req.user);
   return sendNoContent(res);

@@ -46,7 +46,7 @@ recycleBinRouter.delete(
   '/:type/:id',
   validate({ params: binItemParamSchema }),
   asyncHandler(async (req, res) => {
-    await binService.purgeItem(req.params.type, req.params.id, req.user);
+    await binService.purgeItem(req.params.type, req.params.id);
     return sendNoContent(res);
   }),
 );

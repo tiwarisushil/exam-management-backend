@@ -227,7 +227,7 @@ export const schemas = {
       id: objectId,
       type: {
         type: 'string',
-        enum: ['question', 'exam', 'user', 'subject', 'board', 'topic', 'class'],
+        enum: ['question', 'exam', 'mock_exam', 'organisation', 'subject', 'board', 'topic', 'class'],
       },
       title: { type: 'string', example: 'MATH · Mathematics' },
       subtitle: { type: 'string', example: 'Subject' },
@@ -255,7 +255,8 @@ export const schemas = {
     properties: {
       question: { type: 'integer' },
       exam: { type: 'integer' },
-      user: { type: 'integer' },
+      mock_exam: { type: 'integer' },
+      organisation: { type: 'integer' },
       subject: { type: 'integer' },
       board: { type: 'integer' },
       class: { type: 'integer' },

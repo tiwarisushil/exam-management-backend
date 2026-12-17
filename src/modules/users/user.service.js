@@ -23,7 +23,6 @@ import { ApiError } from '#utils/api-error.js';
 import { toMongoPagination } from '#utils/pagination.js';
 import { hashPassword } from '#utils/password.js';
 import { anyFieldContains } from '#utils/search.js';
-import { moveToBin } from '#utils/soft-delete.js';
 import { randomBytes } from 'node:crypto';
 
 export async function listUsers(query) {
@@ -113,10 +112,9 @@ export async function createUser(payload) {
   if (payload.role === ROLES.STUDENT && !payload.email && !(payload.registrationNumber && payload.dateOfBirth)) {
     throw ApiError.badRequest('Email is optional only with registration number and date of birth');
   }
-  // An account in the recycle bin still owns its email, so check those too.
   if (payload.email && await User.exists({ email: payload.email }).setOptions({ includeDeleted: true })) {
     throw ApiError.conflict(
-      'An account with this email already exists (it may be in the recycle bin)',
+      'An account with this email already exists',
       { code: 'EMAIL_TAKEN' },
     );
   }
@@ -330,12 +328,7 @@ export async function updateUser(id, payload, actor) {
   return result;
 }
 
-/**
- * Moves an account to the recycle bin and signs it out. The account can no longer log in
- * or appear in lists, but everything it created stays linked to it, so restoring it brings
- * it all back. To block login without removing the account, disable it instead
- * (PATCH `status: "disabled"`).
- */
+/** Permanently remove the account and revoke sessions after commit. */
 export async function deleteUser(id, actor, requiredRole) {
   if (String(id) === String(actor.id)) {
     throw ApiError.badRequest('You cannot delete your own account', { code: 'SELF_LOCKOUT' });
@@ -344,46 +337,30 @@ export async function deleteUser(id, actor, requiredRole) {
   await transaction(async () => {
     const user = await User.findOne({ _id: id, ...(requiredRole && { role: requiredRole }) });
     if (!user) throw ApiError.notFound('User not found');
+    if (user.role === ROLES.STUDENT) {
+      const filter = { studentId: user._id };
+      if ((await ExamAttempt.exists(filter)) || (await Result.exists(filter))) {
+        throw ApiError.conflict(
+          'This student has exam attempts or results. Disable the account to block login.',
+          { code: 'STUDENT_HAS_ATTEMPTS' },
+        );
+      }
+      await ExamAssignment.deleteMany(filter);
+    } else if (user.role !== ROLES.INDIVIDUAL) {
+      await transferWork(user._id, actor.id);
+    }
     if (isSeat(user)) await recordUsage(-1);
-    await moveToBin(User, user._id, actor);
+    await user.deleteOne();
   });
   await revokeAllSessions(id);
 }
 
-/**
- * Removes an account for good. Only the recycle bin calls this.
- *
- * Staff (teachers, moderators, admins) leave work behind. Their questions, exams and
- * assignments move to the admin doing this, so nothing is left pointing at an account that
- * no longer exists. A student who has attempted an exam cannot be removed, so results stay
- * attached to a real person.
- */
-export async function purgeUser(user, actor) {
-  if (user.role === ROLES.STUDENT) {
-    const [attempts, results] = await Promise.all([
-      ExamAttempt.exists({ studentId: user._id }),
-      Result.exists({ studentId: user._id }),
-    ]);
-    if (attempts || results) {
-      throw ApiError.conflict(
-        'This student has exam attempts or results, so the account cannot be deleted for good.',
-        { code: 'STUDENT_HAS_ATTEMPTS' },
-      );
-    }
-    await ExamAssignment.deleteMany({ studentId: user._id });
-  } else {
-    await transferWork(user._id, actor.id);
-  }
-
-  await revokeAllSessions(user.id);
-  await user.deleteOne();
-}
 /** Hands everything an account created over to another account. */
 async function transferWork(fromId, toId) {
   // timestamps: false keeps "updatedAt" as it was, so questions and exams do not jump in lists.
   const keepTimes = { timestamps: false };
 
-  await Promise.all([
+  const updates = [
     Question.updateMany({ createdBy: fromId }, { $set: { createdBy: toId } }, keepTimes),
     Question.updateMany({ updatedBy: fromId }, { $set: { updatedBy: toId } }, keepTimes),
     Exam.updateMany({ createdBy: fromId }, { $set: { createdBy: toId } }, keepTimes),
@@ -398,7 +375,8 @@ async function transferWork(fromId, toId) {
       keepTimes,
     ),
     Setting.updateMany({ updatedBy: fromId }, { $set: { updatedBy: toId } }, keepTimes),
-  ]);
+  ];
+  for (const update of updates) await update;
 }
 
 /** Force-logout used during exam-day incidents (docs/02). */

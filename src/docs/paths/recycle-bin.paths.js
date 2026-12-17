@@ -16,9 +16,9 @@ const TAG = 'Recycle bin';
 const conflict = { 409: { $ref: '#/components/responses/Conflict' } };
 
 const ABOUT = [
-  'Deleting a question, exam, user, subject, board, topic or class moves it here instead of removing',
+  'Deleting a question, exam, mock exam, subject, board, topic or class moves it here instead of removing',
   'it. It disappears from every list but stays linked to everything it was connected to, so',
-  'restoring it is complete. `type` is one of `question`, `exam`, `user`, `subject`, `board`,',
+  'restoring it is complete. `type` is one of `question`, `exam`, `mock_exam`, `subject`, `board`,',
   '`topic` or `class`. Requires `recycle_bin:manage` (admin).',
 ].join(' ');
 

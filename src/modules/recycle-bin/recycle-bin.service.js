@@ -1,6 +1,5 @@
 import { dateBounds } from '#utils/date-range.js';
 import { transaction } from '#utils/transaction.js';
-import { isSeat, recordUsage } from '#modules/organisations/billing.js';
 import { Organisation } from '#modules/organisations/models.js';
 import { inPlatformScope } from '#modules/organisations/platform-scope.js';
 import { purgeBoard } from '#modules/boards/board.service.js';
@@ -17,8 +16,6 @@ import { Subject } from '#modules/subjects/subject.model.js';
 import { purgeSubject } from '#modules/subjects/subject.service.js';
 import { Topic } from '#modules/topics/topic.model.js';
 import { purgeTopic } from '#modules/topics/topic.service.js';
-import { User } from '#modules/users/user.model.js';
-import { purgeUser } from '#modules/users/user.service.js';
 import { ApiError } from '#utils/api-error.js';
 import { toMongoPagination } from '#utils/pagination.js';
 import { takeFromBin } from '#utils/soft-delete.js';
@@ -70,15 +67,6 @@ const BIN_TYPES = {
     }),
     ensureCanRestore: (item) => assertSubjectsExist(item.subjectIds, 'mock exam'),
     purge: (item) => purgeMockExam(item),
-  },
-
-  user: {
-    Model: User,
-    describe: (item) => ({
-      title: item.fullName,
-      subtitle: `${capitalize(item.role)} · ${item.email}`,
-    }),
-    purge: (item, actor) => purgeUser(item, actor),
   },
 
   subject: {
@@ -173,16 +161,15 @@ export async function restoreItem(type, id) {
     await BIN_TYPES[type].ensureCanRestore?.(item);
     await takeFromBin(BIN_TYPES[type].Model, item._id);
 
-    if (type === 'user' && isSeat({ role: item.role, status: item.status })) await recordUsage(1);
     const { title } = BIN_TYPES[type].describe(item);
     return { id: item.id, type, title };
   });
 }
 
 /** Removes a record for good. Only records already in the bin can be removed. */
-export async function purgeItem(type, id, actor) {
+export async function purgeItem(type, id) {
   const item = await findBinItem(type, id);
-  await BIN_TYPES[type].purge(item, actor);
+  await BIN_TYPES[type].purge(item);
 }
 
 async function findBinItem(type, id) {
@@ -205,10 +192,6 @@ async function assertSubjectsExist(subjectIds, what) {
       code: 'PARENT_IN_BIN',
     });
   }
-}
-
-function capitalize(text) {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 function toBinItem(type, item) {
