@@ -1,3 +1,4 @@
+import { individualAudience } from '#modules/individuals/bundle-access.js';
 import { z } from 'zod';
 
 import { ATTEMPT_STATUS, EXAM_STATUS, ROLES } from '#config/constants.js';
@@ -54,15 +55,7 @@ async function resolveExamAudience(exam) {
 
 async function resolveMockAudience(mock) {
   if (inPlatformScope()) {
-    const filter = { role: ROLES.INDIVIDUAL };
-    const targets = ['class', 'board']
-      .filter((dimension) => mock.eligibility?.[dimension + 'Ids']?.length)
-      .map((dimension) => ({
-        [`academicProfile.${dimension}Id`]: { $in: mock.eligibility[dimension + 'Ids'] },
-      }));
-    if (targets.length) filter.$or = targets;
-    if (mock.planIds?.length) filter.individualPlanId = { $in: mock.planIds };
-    return { filter, mode: 'platform' };
+    return { filter: await individualAudience(mock), mode: 'platform' };
   }
 
   const { batches = [], classIds = [] } = mock.organisationAudience ?? {};

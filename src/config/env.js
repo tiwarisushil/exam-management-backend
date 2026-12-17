@@ -35,6 +35,8 @@ const envSchema = z.object({
   CORS_ORIGINS: csv.default('http://localhost:5173'),
 
   MONGO_URI: z.string().min(1),
+  BUNDLE_SHARED_DATABASE: z.string().min(1).optional(),
+  BUNDLE_PREVIEW_ID: z.union([z.literal('all'), z.string().regex(/^[a-f0-9]{24}$/)]).optional(),
   // Pool sizing and timeouts differ per environment: a local or shared cluster
   // wants a small pool and a patient selection timeout, production the opposite.
   MONGO_MAX_POOL_SIZE: z.coerce.number().int().min(1).max(500).default(50),

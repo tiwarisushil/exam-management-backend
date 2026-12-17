@@ -2,7 +2,8 @@ import {Topic} from '#modules/topics/topic.model.js';
 import { reserveIndividualQuota, consumeQuestionQuota, releaseQuestionQuota } from '#modules/questions/question-generation.quota.js';
 import { Exam } from '#modules/exams/exam.model.js';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import process from 'node:process';
+import { createHmac,randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -166,6 +167,355 @@ describe('Individual learning and the Global bank', () => {
     assert.match(session.headers['set-cookie'][0], /Path=\/api\/v1\/individual\/auth/);
     return { session, token: bearer(data(session).accessToken) };
   }
+
+  it('protects bundle trials and verifies one-time purchases across shared tests and archives', async (t) => {
+    const { token } = await signup('bundle@exam.test');
+    const other = await signup('other@exam.test');
+    const admin = learning + '/bundles',
+      store = individual + '/bundles';
+    const createMock = async (title) => {
+      const mock = data(
+        await request(app)
+          .post(learning + '/mock-exams')
+          .set(superAdmin)
+          .send({
+            title,
+            subjectIds: [subject.id],
+            subjectQuestionTargets: [{ subjectId: subject.id, count: 1 }],
+            durationMinutes: 20,
+          })
+          .expect(status(201)),
+      );
+      const path = learning + '/mock-exams/' + mock.id;
+      await request(app)
+        .put(path + '/paper')
+        .set(superAdmin)
+        .send(paper({ questionId: question.id }))
+        .expect(status(200));
+      await request(app)
+        .post(path + '/publish')
+        .set(superAdmin)
+        .expect(status(200));
+      return mock.id;
+    };
+    const trial = await createMock('Bundle trial'),
+      paid = await createMock('Paid mock'),
+      free = await createMock('Free mock');
+    const body = {
+      name: 'Bundle A',
+      tests: [
+        { mockId: trial, trial: true },
+        { mockId: paid, trial: false },
+      ],
+      amountMinor: 49900,
+      status: 'published',
+    };
+    await request(app).post(admin).set(token).send(body).expect(status(403));
+    await request(app)
+      .post(admin)
+      .set(superAdmin)
+      .send({ ...body, amountMinor: 0 })
+      .expect(status(400));
+    await request(app)
+      .post(admin)
+      .set(superAdmin)
+      .send({ ...body, tests: body.tests.slice(1) })
+      .expect(status(400));
+    const bundle = data(
+      await request(app).post(admin).set(superAdmin).send(body).expect(status(201)),
+    );
+    const second = data(
+      await request(app)
+        .post(admin)
+        .set(superAdmin)
+        .send({ ...body, name: 'Bundle B' })
+        .expect(status(201)),
+    );
+    const publicSeries = async () =>
+      data(
+        await request(app)
+          .get(individual + '/catalog')
+          .expect(status(200)),
+      ).series;
+    const listings = await publicSeries();
+    assert.equal(listings.length, 2);
+    assert.deepEqual(
+      listings[0].tests.map((row) => row.trial),
+      [true, false],
+    );
+    assert.deepEqual(Object.keys(listings[0].tests[0]).sort(), [
+      'duration',
+      'id',
+      'marks',
+      'subjectIds',
+      'title',
+      'trial',
+    ]);
+    assert.equal(listings[0].protectedIds, undefined);
+    const path = store + '/' + bundle._id;
+    const detail = async () => data(await request(app).get(path).set(token).expect(status(200)));
+    const categoriesPath = learning + '/exam-categories';
+    const addCategory = (args) => request(app).post(categoriesPath).set(superAdmin).send(args);
+    await request(app).post(categoriesPath).set(token).send({ name: 'JEE' }).expect(status(403));
+    const jee = data(
+      await addCategory({
+        name: 'JEE',
+        icon: 'engineering',
+        bundleIds: [bundle._id, second._id],
+      }).expect(status(201)),
+    );
+    const neet = data(await addCategory({ name: 'NEET', icon: 'medical' }).expect(status(201)));
+    await addCategory({ name: ' jee ' }).expect(status(409));
+    await addCategory({ name: 'Invalid', bundleIds: [new Types.ObjectId().toString()] }).expect(
+      status(400),
+    );
+    const publicCategories = async () =>
+      data(
+        await request(app)
+          .get(individual + '/catalog')
+          .expect(status(200)),
+      ).categories;
+    assert.deepEqual(
+      (await publicCategories()).map((c) => c.name),
+      ['JEE', 'NEET'],
+    );
+    assert.ok((await publicSeries()).every((b) => b.categoryIds.includes(jee._id)));
+    await request(app)
+      .patch(admin + '/' + bundle._id)
+      .set(superAdmin)
+      .send({ ...body, categoryIds: [jee._id, neet._id] })
+      .expect(status(200));
+    assert.deepEqual(
+      (await detail()).categories.map((c) => c.name),
+      ['JEE', 'NEET'],
+    );
+    await request(app)
+      .patch(categoriesPath + '/' + jee._id)
+      .set(superAdmin)
+      .send({ bundleIds: [second._id] })
+      .expect(status(200));
+    assert.deepEqual(
+      (await detail()).categories.map((c) => c.name),
+      ['NEET'],
+    );
+    await request(app)
+      .patch(categoriesPath + '/' + neet._id)
+      .set(superAdmin)
+      .send({ active: false })
+      .expect(status(200));
+    assert.deepEqual(
+      (await publicCategories()).map((c) => c.name),
+      ['JEE'],
+    );
+    assert.deepEqual((await detail()).categories, []);
+    assert.deepEqual(
+      (await detail()).tests.map((x) => x.access),
+      ['trial', 'bundle_required'],
+    );
+    const attempt = (id, action = 'start') =>
+      request(app)
+        .post(individual + '/attempts/mock/' + id + '/' + action)
+        .set(token);
+    await attempt(free, 'enrol').expect(status(201));
+    await attempt(paid, 'enrol').expect(status(403));
+    await attempt(paid).expect(status(403));
+    await attempt(trial, 'enrol').expect(status(201));
+    const starts = await Promise.all([attempt(trial), attempt(trial)]);
+    assert.ok(starts.every((r) => [201, 409].includes(r.status)));
+    const started = data(starts.find((r) => r.status === 201));
+    assert.equal(data(await attempt(trial).expect(status(201))).id, started.id);
+    assert.equal((await detail()).tests[0].access, 'resume');
+    const attemptPath = individual + '/attempts/' + started.id;
+    await request(app)
+      .post(attemptPath + '/submit')
+      .set(token)
+      .send({})
+      .expect(status(200));
+    await attempt(trial).expect(status(403));
+    assert.equal(
+      data(
+        await request(app)
+          .get(attemptPath + '/status')
+          .set(token)
+          .expect(status(200)),
+      ).trialBundleId,
+      bundle._id,
+    );
+    const env = {
+      RAZORPAY_KEY_ID: 'rzp_test_fake',
+      RAZORPAY_KEY_SECRET: 'testSecret',
+      RAZORPAY_WEBHOOK_SECRET: 'testWebhook',
+    };
+    for (const [k, v] of Object.entries(env)) {
+      const old = process.env[k];
+      t.after(() => {
+        if (old === undefined) delete process.env[k];
+        else process.env[k] = old;
+      });
+      process.env[k] = v;
+    }
+    const payment = {
+      id: 'pay_123',
+      order_id: 'order_123',
+      amount: 49900,
+      currency: 'INR',
+      status: 'failed',
+    };
+    let orders = 0;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      if (url.endsWith('/orders')) {
+        orders++;
+        const order = JSON.parse(options.body);
+        return Response.json({ ...order, id: orders === 1 ? 'order_123' : 'order_456' });
+      }
+      assert.ok(url.endsWith('/payments/pay_123'));
+      return Response.json(payment);
+    });
+    for (let i = 0; i < 2; i++) {
+      const order = data(
+        await request(app)
+          .post(path + '/checkout')
+          .set(token)
+          .send({ amount: 1 })
+          .expect(status(200)),
+      );
+      assert.equal(order.amount, 49900);
+    }
+    assert.equal(orders, 1);
+    const sign = (payload, key) => createHmac('sha256', key).update(payload).digest('hex');
+    const callback = {
+      razorpay_payment_id: 'pay_123',
+      razorpay_order_id: 'order_123',
+      razorpay_signature: sign('order_123|pay_123', env.RAZORPAY_KEY_SECRET),
+    };
+    const verify = () =>
+      request(app)
+        .post(path + '/verify')
+        .set(token);
+    await verify()
+      .send({ ...callback, razorpay_signature: 'bad' })
+      .expect(status(403));
+    await verify().send(callback).expect(status(409));
+    await attempt(paid).expect(status(403));
+    payment.status = 'captured';
+    await verify().send(callback).expect(status(200));
+    await verify().send(callback).expect(status(200));
+    const event = JSON.stringify({
+      event: 'payment.captured',
+      payload: { payment: { entity: payment } },
+    });
+    const webhook = (signature) =>
+      request(app)
+        .post(store + '/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-signature', signature)
+        .send(event);
+    await webhook('bad').expect(status(403));
+    await webhook(sign(event, env.RAZORPAY_WEBHOOK_SECRET)).expect(status(200));
+    await request(app)
+      .post(path + '/checkout')
+      .set(token)
+      .expect(status(409));
+    await request(app)
+      .post(learning + '/mock-exams/' + paid + '/unpublish')
+      .set(superAdmin)
+      .expect(status(409));
+    await attempt(paid, 'enrol').expect(status(201));
+    await attempt(trial).expect(status(201));
+    assert.deepEqual(
+      data(
+        await request(app)
+          .get(store + '/' + second._id)
+          .set(token)
+          .expect(status(200)),
+      ).tests.map((t) => t.access),
+      ['bundle_required', 'bundle_required'],
+    );
+    for (const id of [trial, paid]) {
+      await attempt(id, 'enrol').send({ bundleId: second._id }).expect(status(403));
+      await attempt(id).send({ bundleId: second._id }).expect(status(403));
+    }
+    const sales = data(
+      await request(app)
+        .get(admin + '/sales')
+        .set(superAdmin)
+        .expect(status(200)),
+    );
+    assert.deepEqual(sales.stats[bundle._id], {
+      participants: 1,
+      purchases: 1,
+      revenue: 49900,
+      converted: 1,
+    });
+
+    const otherPath = store + '/' + second._id;
+    await request(app)
+      .post(individual + '/attempts/mock/' + trial + '/enrol')
+      .set(other.token)
+      .expect(status(201));
+    const otherTrial = data(
+      await request(app)
+        .post(individual + '/attempts/mock/' + trial + '/start')
+        .set(other.token)
+        .send({ bundleId: second._id })
+        .expect(status(201)),
+    );
+    assert.equal(
+      data(
+        await request(app)
+          .get(individual + '/attempts/' + otherTrial.id + '/status')
+          .set(other.token),
+      ).trialBundleId,
+      second._id,
+    );
+    await request(app)
+      .post(otherPath + '/checkout')
+      .set(other.token)
+      .expect(status(200));
+    const notify = (amount) => {
+      const payload = JSON.stringify({
+        event: 'payment.captured',
+        payload: {
+          payment: { entity: { ...payment, id: 'pay_456', order_id: 'order_456', amount } },
+        },
+      });
+      return request(app)
+        .post(store + '/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-signature', sign(payload, env.RAZORPAY_WEBHOOK_SECRET))
+        .send(payload);
+    };
+    await notify(1).expect(status(409));
+    await notify(49900).expect(status(200));
+    await notify(49900).expect(status(200));
+    assert.equal(
+      data(await request(app).get(otherPath).set(other.token)).purchase.paymentId,
+      'pay_456',
+    );
+    const outsider = await signup('outside@exam.test');
+    for (const id of [bundle._id, second._id])
+      await request(app)
+        .patch(admin + '/' + id)
+        .set(superAdmin)
+        .send({ ...body, status: 'archived' })
+        .expect(status(200));
+    assert.equal(
+      data(
+        await request(app)
+          .get(store + '/owned')
+          .set(token)
+          .expect(status(200)),
+      ).length,
+      1,
+    );
+    assert.deepEqual(await publicSeries(), []);
+    await request(app).get(path).set(other.token).expect(status(404));
+    await request(app)
+      .post(individual + '/attempts/mock/' + paid + '/enrol')
+      .set(outsider.token)
+      .expect(status(403));
+    await attempt(paid).expect(status(201));
+  });
 
   it('gives Super Admin curriculum screens counts from the Global bank', async () => {
     for (const catalog of ['subjects', 'classes', 'boards']) {

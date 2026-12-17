@@ -19,6 +19,7 @@ import '#modules/exams/exam-snapshot.model.js';
 import '#modules/exams/exam.model.js';
 import '#modules/exams/paper-question-snapshot.model.js';
 import '#modules/individuals/individual-curriculum.js';
+import '#modules/individuals/bundle.models.js';
 import '#modules/mock-exams/mock-exam-enrolment.model.js';
 import '#modules/mock-exams/mock-exam-snapshot.model.js';
 import '#modules/mock-exams/mock-exam.model.js';

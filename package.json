@@ -21,6 +21,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
+    "demo:bundle": "node src/scripts/start-bundle-demo.js",
     "dev": "node --watch --env-file=.env src/server.js",
     "dev:large-demo": "node --watch --env-file=.env --env-file=.env.large-demo src/server.js",
     "dev:local-demo": "node --watch --env-file=.env --env-file=.env.saas-demo --env-file=.env.local-demo src/server.js",

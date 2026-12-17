@@ -6,7 +6,7 @@ import { sendAccepted, sendCreated, sendSuccess } from '#utils/api-response.js';
 import { asyncHandler } from '#utils/async-handler.js';
 
 export const mine = asyncHandler(async (req, res) =>
-  sendSuccess(res, await attemptService.listMine(req.user)),
+  sendSuccess(res, await attemptService.listMine(req.user, req.query.bundleId)),
 );
 
 export const catalog = asyncHandler(async (req, res) =>
@@ -14,7 +14,7 @@ export const catalog = asyncHandler(async (req, res) =>
 );
 
 export const enrolMock = asyncHandler(async (req, res) =>
-  sendCreated(res, await mockEnrolmentService.enrolInMockExam(req.params.mockExamId, req.user)),
+  sendCreated(res, await mockEnrolmentService.enrolInMockExam(req.params.mockExamId, req.user, req.body?.bundleId)),
 );
 
 export const start = asyncHandler(async (req, res) =>
@@ -22,7 +22,10 @@ export const start = asyncHandler(async (req, res) =>
 );
 
 export const startMock = asyncHandler(async (req, res) =>
-  sendCreated(res, await attemptService.startMockAttempt(req.params.mockExamId, req.user)),
+  sendCreated(
+    res,
+    await attemptService.startMockAttempt(req.params.mockExamId, req.user, req.body?.bundleId),
+  ),
 );
 
 export const myResults = asyncHandler(async (req, res) =>

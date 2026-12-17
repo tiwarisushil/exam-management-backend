@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, randomInt } from 'node:crypto';
 import nodemailer from 'nodemailer';
+import { individualCodeEmail } from './individual-email.js';
 
 import { config } from '#config/index.js';
 import { getRedis } from '#loaders/redis.js';
@@ -65,12 +66,15 @@ export async function issueIndividualOtp({ email, identity }) {
   if (identity && !individualFixedOtp) {
     try {
       const transport = nodemailer.createTransport({ url: smtpUrl, requireTLS: true });
-      const result = await transport.sendMail({
-        from: smtpFrom,
-        to: email,
-        subject: 'Your Individual sign-in code',
-        text: `Your code is ${code}. It expires in 10 minutes.`,
-      });
+      const result = await transport.sendMail(
+        individualCodeEmail({
+          from: smtpFrom,
+          to: email,
+          code,
+          registration: Boolean(identity.registration),
+          minutes: ttlSeconds / 60,
+        }),
+      );
       if (!result.accepted?.length) throw new Error('Recipient not accepted');
     } catch {
       await redis.del(challengeKey(challengeId));

@@ -52,6 +52,7 @@ const mockExamSchema = new Schema(
     generationRequestId: { type: String, immutable: true, select: false },
     generationSignature: { type: String, immutable: true, select: false },
     generationOrganisationId: { type: Schema.Types.ObjectId, immutable: true },
+    bundleOnly: {type:Boolean,default:false},
     planIds: [{ type: Schema.Types.ObjectId, ref: 'Plan' }],
     price: {
       type: new Schema(

@@ -1,3 +1,4 @@
+import { bundleAccess, matchesProfile, scopedAccess } from '#modules/individuals/bundle-access.js';
 import { ROLES } from '#config/constants.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
 import { isExcludedFromPaper } from '#modules/exams/paper-audience.js';
@@ -20,11 +21,15 @@ export async function resolveMockClasses(learner, mocks) {
   return SchoolClass.find({ isActive: true, $or: memberships }).select('code').lean();
 }
 
-export function mockAccess(mock, learner, classes) {
+export function mockAccess(mock, learner, classes, grants, bundleId) {
   if (isExcludedFromPaper(mock, learner._id)) return 'hidden';
 
+  if (learner.role === ROLES.INDIVIDUAL && bundleId != null)
+    return scopedAccess(grants?.get(String(mock._id)), bundleId);
+
   if (mock.ownerId) {
-    return [ROLES.INDIVIDUAL,ROLES.STUDENT].includes(learner.role) && String(mock.ownerId) === String(learner._id)
+    return [ROLES.INDIVIDUAL, ROLES.STUDENT].includes(learner.role) &&
+      String(mock.ownerId) === String(learner._id)
       ? 'available'
       : 'hidden';
   }
@@ -42,32 +47,31 @@ export function mockAccess(mock, learner, classes) {
   }
   if (learner.role !== ROLES.INDIVIDUAL) return 'hidden';
 
-  const dimensions = ['class', 'board'];
-  const targets = dimensions.filter((dimension) => mock.eligibility?.[dimension + 'Ids']?.length);
-  if (
-    targets.length &&
-    !targets.some((dimension) =>
-      mock.eligibility[dimension + 'Ids'].some(
-        (id) => String(id) === String(learner.academicProfile?.[dimension + 'Id']),
-      ),
-    )
-  )
-    return 'hidden';
-
-  if (
-    mock.planIds?.length &&
-    !mock.planIds.some((id) => String(id) === String(learner.individualPlanId))
-  )
-    return 'plan_required';
-
-  return 'available';
+  const grant = grants?.get(String(mock._id));
+  if (grant?.owned) return 'available';
+  if (!matchesProfile(mock.eligibility, learner)) return 'hidden';
+  if (mock.planIds?.some((id) => String(id) === String(learner.individualPlanId)))
+    return 'available';
+  if (grant?.trialBundleId) return 'trial';
+  if (grant || mock.bundleOnly) return 'bundle_required';
+  return mock.planIds?.length ? 'plan_required' : 'available';
 }
 
-export async function assertMockAccess(mock, learner) {
+export async function assertMockAccess(mock, learner, preferredBundleId) {
   const classes = await resolveMockClasses(learner, [mock]);
-  const access = mockAccess(mock, learner, classes);
+  const grants = await bundleAccess(learner, [mock]);
+  const access = mockAccess(mock, learner, classes, grants, preferredBundleId);
+  const grant = grants.get(String(mock._id));
+  if (access === 'trial') return { trialBundleId: preferredBundleId ?? grant.trialBundleId };
+  if (access === 'available' && grant?.owned)
+    return { bundleId: preferredBundleId ?? grant.bundleId };
+  if (access === 'bundle_required')
+    throw ApiError.forbidden('Purchase a bundle to unlock this test', {
+      code: 'MOCK_BUNDLE_REQUIRED',
+    });
   if (access === 'hidden') throw ApiError.notFound('Mock exam not found');
   if (access === 'plan_required') {
     throw ApiError.forbidden('This mock requires an eligible plan', { code: 'MOCK_PLAN_REQUIRED' });
   }
+  return {};
 }

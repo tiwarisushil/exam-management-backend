@@ -1,3 +1,4 @@
+import { MockTestBundle, BundlePurchase } from '#modules/individuals/bundle.models.js';
 import { assertCoverage } from '#modules/exams/blueprint.js';
 import { ATTEMPT_SOURCE, EXAM_STATUS, REDIS_KEYS } from '#config/constants.js';
 import { getRedis } from '#loaders/redis.js';
@@ -179,6 +180,15 @@ export async function unpublishMockExam(id, user) {
     );
   }
 
+  if (
+    inPlatformScope() &&
+    ((await MockTestBundle.exists({ status: 'published', 'tests.mockId': mockExam._id })) ||
+      (await BundlePurchase.exists({ testIds: mockExam._id })))
+  )
+    throw ApiError.conflict(
+      'This mock is part of a published bundle or a reserved or purchased order and must remain available.',
+      { code: 'MOCK_BUNDLE_IN_USE' },
+    );
   mockExam.status = EXAM_STATUS.DRAFT;
   mockExam.listedOnLanding = false;
   mockExam.landingOrder = 0;
@@ -255,7 +265,7 @@ export function buildMockSnapshot(mockExam, questions, subjectSnapshots = new Ma
       negativeMarks,
     };
   });
-  assertCoverage(mockExam,paper);
+  assertCoverage(mockExam, paper);
   const answerKey = questions.map((question) => ({
     questionId: question._id,
     correctAnswer: question.correctAnswer,

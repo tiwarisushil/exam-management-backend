@@ -1,3 +1,6 @@
+import { categoryAdmin } from './exam-categories.js';
+import { publicCatalog } from './public-catalog.js';
+import { bundleAdmin, bundleLearner } from './bundle.routes.js';
 import { individualInsights } from '#modules/insights/insights.routes.js';
 import { learningRouter } from '#modules/learning/learning.routes.js';
 import { json, Router } from 'express';
@@ -85,6 +88,9 @@ individualRouter.use((req, _res, next) => {
   req.authPath = '/individual/auth';
   return withPlatformScope(next);
 });
+individualRouter.get('/catalog', contentLimiter, async (_req, res) =>
+  sendSuccess(res, await publicCatalog()),
+);
 individualRouter.get('/branding', contentLimiter, (_req, res) =>
   sendSuccess(res, { name: 'Individual learning', themeColor: '#ff9b60' }),
 );
@@ -217,6 +223,7 @@ individualRouter.get(
 individualRouter.use('/analytics', contentLimiter, learningRouter);
 individualRouter.use('/profile', contentLimiter, profileRouter);
 individualRouter.use('/notifications', contentLimiter, notificationRouter);
+individualRouter.use('/bundles', contentLimiter, bundleLearner);
 individualRouter.use('/attempts', attemptRouter);
 
 globalBankRouter.use(authenticate, contentLimiter, requirePermissions(PERMISSIONS.QUESTION_READ));
@@ -288,6 +295,8 @@ individualAdminRouter.use((req, _res, next) => {
   return withPlatformScope(next);
 }, contentLimiter);
 
+individualAdminRouter.use('/exam-categories', categoryAdmin);
+individualAdminRouter.use('/bundles', bundleAdmin);
 individualAdminRouter.use('/admin', curriculumMetricsRouter);
 individualAdminRouter.use('/questions', questionRouter);
 individualAdminRouter.use('/subjects', subjectRouter);
@@ -377,7 +386,7 @@ individualAdminRouter.get(
         .skip(skip)
         .limit(limit)
         .select(
-          'fullName email academicProfile.classId academicProfile.boardId individualPlanId createdAt',
+          'fullName email academicProfile.classId academicProfile.boardId individualPlanId aiQuotaId createdAt',
         )
         .lean(),
       User.countDocuments(filter),
@@ -386,22 +395,27 @@ individualAdminRouter.get(
   },
 );
 individualAdminRouter.patch(
-  '/accounts/:id/plan',
+  ['/accounts/:id/plan', '/accounts/:id/ai-quota'],
   validate({ params: idParamSchema, body: accountPlanInput }),
   async (req, res) => {
     const { planId } = req.body;
     if (planId && !(await Plan.exists({ _id: planId, ...individualPlan, available: true }))) {
       throw ApiError.badRequest('Choose an available Individual plan');
     }
-    const update = planId
-      ? { $set: { individualPlanId: planId } }
-      : { $unset: { individualPlanId: 1 } };
+    const quotaOnly = /\/ai-quota\/?$/i.test(req.path);
+    const update = quotaOnly
+      ? { $set: { aiQuotaId: planId } }
+      : planId
+        ? { $set: { individualPlanId: planId } }
+        : { $unset: { individualPlanId: 1 } };
     const user = await User.findOneAndUpdate(
       { _id: req.params.id, role: ROLES.INDIVIDUAL },
       update,
       { new: true },
     );
     if (!user) throw ApiError.notFound('Individual account not found');
-    return sendSuccess(res, { planId: user.individualPlanId ?? null });
+    return sendSuccess(res, {
+      planId: quotaOnly ? user.aiQuotaId : (user.individualPlanId ?? null),
+    });
   },
 );

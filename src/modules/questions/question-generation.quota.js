@@ -112,17 +112,19 @@ async function lockQuotaLimit(id, individualId) {
       { _id: individualId, role: ROLES.INDIVIDUAL, status: USER_STATUS.ACTIVE },
       { $inc: { generationQuotaVersion: 1 } },
       { timestamps: false },
-    ).select('individualPlanId');
+    ).select('individualPlanId aiQuotaId');
+    const quotaId =
+      learner?.aiQuotaId === undefined ? learner?.individualPlanId : learner.aiQuotaId;
     const plan =
-      learner?.individualPlanId &&
+      quotaId &&
       (await Plan.findOne({
-        _id: learner.individualPlanId,
+        _id: quotaId,
         audience: 'individual',
       })
         .select('monthlyAiQuestionLimit')
         .lean());
     if (!plan)
-      throw ApiError.forbidden('An individual plan is required to generate AI mock tests.');
+      throw ApiError.forbidden('An AI question allowance is required to generate AI mock tests.');
     return plan.monthlyAiQuestionLimit;
   }
   const org = await Organisation.findOneAndUpdate(

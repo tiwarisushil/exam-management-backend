@@ -15,6 +15,7 @@ import { objectIdSchema } from '#utils/validators.js';
 
 export const platformMockMetadataSchema = z
   .strictObject({
+    bundleOnly: z.boolean().optional(),
     planIds: z.array(objectIdSchema).max(100).optional(),
     price: z
       .object({
@@ -34,6 +35,7 @@ export const platformMockMetadataSchema = z
 export async function updatePlatformMockMetadata(id, input, user) {
   const mock = await loadMockExam(id);
   const { planIds, price, eligibility } = input;
+  if (input.bundleOnly !== undefined) mock.bundleOnly = input.bundleOnly;
   if (eligibility) {
     const newTargets = Object.fromEntries(
       Object.entries(eligibility).map(([field, ids]) => [
@@ -57,7 +59,12 @@ export async function updatePlatformMockMetadata(id, input, user) {
   }
   mock.updatedBy = user.id;
   await mock.save();
-  return { planIds: mock.planIds, price: mock.price, eligibility: mock.toJSON().eligibility };
+  return {
+    bundleOnly: mock.bundleOnly,
+    planIds: mock.planIds,
+    price: mock.price,
+    eligibility: mock.toJSON().eligibility,
+  };
 }
 
 export const organisationMockAudienceSchema = z

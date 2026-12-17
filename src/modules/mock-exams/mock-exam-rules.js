@@ -80,6 +80,7 @@ export function toMockExamAuthorView(mockExam, user) {
   } else {
     delete view.eligibility;
     delete view.planIds;
+    delete view.bundleOnly;
     delete view.price;
   }
   return view;

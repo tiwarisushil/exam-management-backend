@@ -62,6 +62,7 @@ const userSchema = new Schema(
       boardId: Schema.Types.ObjectId,
     },
     generationQuotaVersion: { type: Number, select: false },
+    aiQuotaId: { type: Schema.Types.ObjectId, ref: 'Plan', default: undefined },
     individualPlanId: { type: Schema.Types.ObjectId, ref: 'Plan', default: undefined },
     lastLoginAt: { type: Date },
   },
@@ -89,11 +90,19 @@ userSchema.methods.toClaims = function toClaims(sessionId) {
 
 userSchema.index(
   { organisationId: 1, email: 1 },
-  { unique: true, name: 'org_email_unique_partial', partialFilterExpression: { email: { $type: 'string' } } },
+  {
+    unique: true,
+    name: 'org_email_unique_partial',
+    partialFilterExpression: { email: { $type: 'string' } },
+  },
 );
 userSchema.index(
   { organisationId: 1, registrationNumber: 1 },
-  { unique: true, name: 'org_registration_number_unique', partialFilterExpression: { registrationNumber: { $type: 'string' } } },
+  {
+    unique: true,
+    name: 'org_registration_number_unique',
+    partialFilterExpression: { registrationNumber: { $type: 'string' } },
+  },
 );
 userSchema.index(
   { organisationId: 1, googleSubject: 1 },

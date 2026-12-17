@@ -1,3 +1,4 @@
+import { attemptBundle, bundleAccess } from '#modules/individuals/bundle-access.js';
 import { placement } from '#modules/learning/performance.js';
 import { randomBytes } from 'node:crypto';
 
@@ -57,8 +58,9 @@ const PAPER_CACHE_LIMIT = 256;
  */
 
 /** Assigned exams + enrolled mocks this student may take. */
-export async function listMine(user) {
+export async function listMine(user, requestedBundle) {
   const student = await loadActiveStudent(user.id);
+  const bundleId = student.role === ROLES.INDIVIDUAL ? requestedBundle : undefined;
   const groups = await studentAssignmentGroups(student);
 
   const assignmentFilter = {
@@ -93,7 +95,7 @@ export async function listMine(user) {
     mockExamIds.length
       ? MockExam.find({ _id: { $in: mockExamIds }, status: EXAM_STATUS.PUBLISHED })
           .select(
-            'title thumbnailUrl durationMinutes totalMarks description listedOnLanding organisationAudience eligibility planIds price ownerId excludedStudentIds',
+            'title thumbnailUrl durationMinutes totalMarks description listedOnLanding organisationAudience eligibility bundleOnly planIds price ownerId excludedStudentIds',
           )
           .sort({ publishedAt: -1, _id: 1 })
           .lean()
@@ -106,7 +108,7 @@ export async function listMine(user) {
       ],
     })
       .select(
-        'examId mockExamId sourceType status startAt serverEndAt submittedAt gradedAt score maxScore',
+        'examId mockExamId bundleId trialBundleId sourceType status startAt serverEndAt submittedAt gradedAt score maxScore',
       )
       .lean(),
   ]);
@@ -127,7 +129,7 @@ export async function listMine(user) {
           ],
         })
           .select(
-            'examId mockExamId sourceType status startAt serverEndAt submittedAt gradedAt score maxScore',
+            'examId mockExamId bundleId trialBundleId sourceType status startAt serverEndAt submittedAt gradedAt score maxScore',
           )
           .lean()
       : attempts;
@@ -137,9 +139,12 @@ export async function listMine(user) {
   );
 
   /** Latest attempt + total count per mock (retakes allowed). */
+  const grants = await bundleAccess(student, mocks);
   const mockAttemptStats = new Map();
   for (const row of refreshed.filter((entry) => entry.mockExamId)) {
     const key = String(row.mockExamId);
+    const grant = grants.get(key);
+    if (bundleId != null && attemptBundle(row, grant) !== bundleId) continue;
     const current = mockAttemptStats.get(key);
     if (!current) {
       mockAttemptStats.set(key, { latest: row, count: 1 });
@@ -155,18 +160,19 @@ export async function listMine(user) {
     const attempt = attemptByExam.get(String(exam._id));
     return serializeLobbyItem(exam, attempt, ATTEMPT_SOURCE.EXAM);
   });
+
   const classes = await resolveMockClasses(student, mocks);
   const mockItems = mocks.flatMap((mock) => {
     const stats = mockAttemptStats.get(String(mock._id));
-    const access = mockAccess(mock, student, classes);
+    const access = mockAccess(mock, student, classes, grants, bundleId);
     if (isExcludedFromPaper(mock, student._id) || (access === 'hidden' && !stats)) return [];
     const item = serializeLobbyItem(mock, stats?.latest ?? null, ATTEMPT_SOURCE.MOCK_EXAM, {
       attemptCount: stats?.count ?? 0,
     });
-    item.locked = access !== 'available';
+    item.locked = !['available', 'trial'].includes(access);
     if (item.locked) item.canRetake = false;
     if (student.role === ROLES.INDIVIDUAL) {
-      item.price = mock.price;
+      item.price = grants.has(String(mock._id)) ? null : mock.price;
       item.canPreview =
         !item.locked &&
         String(mock.ownerId) === String(student._id) &&
@@ -251,7 +257,7 @@ export async function startAttempt(examId, user) {
   return serializeAttempt(result, exam, ATTEMPT_SOURCE.EXAM);
 }
 
-export async function startMockAttempt(mockExamId, user) {
+export async function startMockAttempt(mockExamId, user, preferredBundleId) {
   const student = await loadActiveStudent(user.id);
 
   const mockExam = await MockExam.findById(mockExamId);
@@ -260,14 +266,24 @@ export async function startMockAttempt(mockExamId, user) {
   }
 
   if (isExcludedFromPaper(mockExam, student._id)) throw ApiError.notFound('Mock exam not found');
-  const lockKey = REDIS_KEYS.startLock(`mock:${mockExamId}`, user.id);
-  const { acquired, result } = await withRedisLock(lockKey, async () => {
-    // Resume only an open attempt; finished attempts stay in history and a new one is created.
-    const inProgress = await ExamAttempt.findOne({
+  const scope = student.role === ROLES.INDIVIDUAL ? preferredBundleId : undefined;
+  if (scope != null && (typeof scope !== 'string' || !/^[a-f0-9]{24}$/.test(scope)))
+    throw ApiError.notFound('Bundle not found');
+  async function findOpenMock() {
+    const rows = await ExamAttempt.find({
       mockExamId: mockExam._id,
       studentId: student._id,
       status: ATTEMPT_STATUS.IN_PROGRESS,
-    });
+    }).sort({ startAt: -1 });
+    if (scope == null || !rows.length) return rows[0] ?? null;
+    const grants = await bundleAccess(student, [mockExam]);
+    const grant = grants.get(String(mockExam._id));
+    return rows.find((row) => attemptBundle(row, grant) === scope) ?? null;
+  }
+  const lockKey = REDIS_KEYS.startLock(`mock:${mockExamId}`, user.id);
+  const { acquired, result } = await withRedisLock(lockKey, async () => {
+    // Resume only an open attempt; finished attempts stay in history and a new one is created.
+    const inProgress = await findOpenMock();
     const resumed = await finalizeExpiredAttempt(inProgress);
     if (resumed?.status === ATTEMPT_STATUS.IN_PROGRESS) return resumed;
 
@@ -275,7 +291,11 @@ export async function startMockAttempt(mockExamId, user) {
     if (!currentMock || currentMock.status !== EXAM_STATUS.PUBLISHED) {
       throw ApiError.notFound('Mock exam not found or not published');
     }
-    await assertMockAccess(currentMock, await loadActiveStudent(user.id));
+    const origin = await assertMockAccess(
+      currentMock,
+      await loadActiveStudent(user.id),
+      preferredBundleId,
+    );
     // Mock papers are practice: start whenever enrolled, not tied to a schedule window.
     const enrolled = await MockExamEnrolment.exists({
       mockExamId: currentMock._id,
@@ -296,6 +316,7 @@ export async function startMockAttempt(mockExamId, user) {
       sourceType: ATTEMPT_SOURCE.MOCK_EXAM,
       mockExamId: currentMock._id,
       studentId: student._id,
+      ...origin,
       snapshotVersion: currentMock.snapshotVersion,
       status: ATTEMPT_STATUS.IN_PROGRESS,
       startAt,
@@ -306,11 +327,7 @@ export async function startMockAttempt(mockExamId, user) {
   });
 
   if (!acquired) {
-    const raced = await ExamAttempt.findOne({
-      mockExamId: mockExam._id,
-      studentId: student._id,
-      status: ATTEMPT_STATUS.IN_PROGRESS,
-    });
+    const raced = await findOpenMock();
     if (raced && !isPastServerEnd(raced))
       return serializeAttempt(raced, mockExam, ATTEMPT_SOURCE.MOCK_EXAM);
     throw ApiError.conflict('Could not start the attempt; try again', { code: 'START_BUSY' });
@@ -606,6 +623,7 @@ export async function getStatus(attemptId, user) {
     sourceType: attempt.sourceType ?? ATTEMPT_SOURCE.EXAM,
     examId: attempt.examId ? String(attempt.examId) : null,
     mockExamId: attempt.mockExamId ? String(attempt.mockExamId) : null,
+    trialBundleId: attempt.trialBundleId,
     examTitle: paper?.title ?? null,
     status: attempt.status,
     startAt: attempt.startAt,

@@ -28,6 +28,8 @@ const examAttemptSchema = new Schema(
       default: ATTEMPT_SOURCE.EXAM,
     },
     examId: { type: Schema.Types.ObjectId, ref: 'Exam' },
+    bundleId: { type: Schema.Types.ObjectId },
+    trialBundleId: { type: Schema.Types.ObjectId },
     mockExamId: { type: Schema.Types.ObjectId, ref: 'MockExam' },
     studentId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     activeSeconds: { type: Map, of: Number },
@@ -60,6 +62,10 @@ const examAttemptSchema = new Schema(
 
 toJsonPlugin(examAttemptSchema);
 
+examAttemptSchema.index(
+  { organisationId: 1, studentId: 1, mockExamId: 1 },
+  { unique: true, partialFilterExpression: { trialBundleId: { $exists: true } } },
+);
 examAttemptSchema.index(
   { organisationId: 1, examId: 1, studentId: 1 },
   { unique: true, partialFilterExpression: { examId: { $type: 'objectId' } } },

@@ -1,3 +1,4 @@
+import { bundleAccess } from '#modules/individuals/bundle-access.js';
 import { EXAM_STATUS, ROLES } from '#config/constants.js';
 import { assertMockAccess, mockAccess, resolveMockClasses } from './mock-exam-access.js';
 import { MockExamEnrolment } from '#modules/mock-exams/mock-exam-enrolment.model.js';
@@ -14,15 +15,16 @@ export async function listAvailableMocksForStudent(studentId) {
     $or: [{ ownerId: { $exists: false } }, { ownerId: student._id }],
   })
     .select(
-      'title thumbnailUrl description subjectIds classIds durationMinutes totalMarks listedOnLanding landingOrder organisationAudience eligibility planIds price ownerId excludedStudentIds',
+      'title thumbnailUrl description subjectIds classIds durationMinutes totalMarks listedOnLanding landingOrder organisationAudience eligibility bundleOnly planIds price ownerId excludedStudentIds',
     )
     .populate('subjectIds', 'code name')
     .populate('classIds', 'code name')
     .sort({ listedOnLanding: -1, landingOrder: 1, publishedAt: -1, _id: 1 })
     .lean();
 
+  const grants = await bundleAccess(student, published);
   const classes = await resolveMockClasses(student, published);
-  const mocks = published.filter((mock) => mockAccess(mock, student, classes) !== 'hidden');
+  const mocks = published.filter((mock) => mockAccess(mock, student, classes, grants) !== 'hidden');
   if (mocks.length === 0) return [];
 
   const enrolments = await MockExamEnrolment.find({
@@ -35,14 +37,16 @@ export async function listAvailableMocksForStudent(studentId) {
 
   return mocks.map((mock) => {
     const id = String(mock._id);
-    const locked = mockAccess(mock, student, classes) === 'plan_required';
+    const access = mockAccess(mock, student, classes, grants);
+    const locked = !grants.get(id)?.resumable && !['available', 'trial'].includes(access);
     return {
       id,
       locked,
       ...(student.role === ROLES.INDIVIDUAL && {
         personal: Boolean(mock.ownerId),
-        planIds: mock.planIds,
-        price: mock.price ?? null,
+        trial: access === 'trial',
+        bundleId: grants.get(id)?.bundleId,
+        price: grants.has(id) ? null : (mock.price ?? null),
       }),
       kind: 'mock_exam',
       title: mock.title,
@@ -59,14 +63,14 @@ export async function listAvailableMocksForStudent(studentId) {
   });
 }
 
-export async function enrolInMockExam(mockExamId, user) {
+export async function enrolInMockExam(mockExamId, user, bundleId) {
   const student = await loadActiveStudent(user.id);
   const mockExam = await MockExam.findById(mockExamId);
   if (!mockExam || mockExam.status !== EXAM_STATUS.PUBLISHED) {
     throw ApiError.notFound('Mock exam not found or not published');
   }
 
-  await assertMockAccess(mockExam, student);
+  await assertMockAccess(mockExam, student, bundleId);
 
   const existing = await MockExamEnrolment.findOne({
     mockExamId: mockExam._id,

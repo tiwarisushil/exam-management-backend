@@ -1,4 +1,6 @@
 import nodemailer from 'nodemailer';
+import { individualResetEmail } from '#modules/individuals/individual-email.js';
+import { INDIVIDUAL_SLUG } from '#modules/organisations/platform-scope.js';
 import { organisationId } from '#modules/organisations/context.js';
 import { config } from '#config/index.js';
 import { permissionsForRole } from '#config/permissions.js';
@@ -46,12 +48,21 @@ export async function forgotPassword({ email }, slug) {
   if (smtpUrl) {
     try {
       const transport = nodemailer.createTransport({ url: smtpUrl, requireTLS: true });
-      await transport.sendMail({
-        from: smtpFrom,
-        to: user.email,
-        subject: 'Reset your exam account password',
-        text: `Open this link within ${expiresInSeconds / 60} minutes to reset your password:\n${resetUrl}`,
-      });
+      await transport.sendMail(
+        slug === INDIVIDUAL_SLUG
+          ? individualResetEmail({
+              from: smtpFrom,
+              to: user.email,
+              resetUrl,
+              minutes: expiresInSeconds / 60,
+            })
+          : {
+              from: smtpFrom,
+              to: user.email,
+              subject: 'Reset your exam account password',
+              text: `Open this link within ${expiresInSeconds / 60} minutes to reset your password:\n${resetUrl}`,
+            },
+      );
     } catch {
       // Mail errors may include message contents. Keep credentials out of logs.
       log.error({ userId: user.id }, 'Password recovery email delivery failed');

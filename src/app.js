@@ -1,3 +1,4 @@
+import { bundleWebhook } from '#modules/individuals/bundle-payment.js';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
@@ -33,6 +34,11 @@ export function createApp() {
     }),
   );
   app.use(compression());
+  app.post(
+    config.server.apiPrefix + '/individual/bundles/webhook',
+    express.raw({ type: 'application/json', limit: '256kb' }),
+    bundleWebhook,
+  );
   const json = express.json({ limit: config.server.bodyLimit });
   const mockPath = config.server.apiPrefix + '/individual/practice/ai-mock';
   app.use((req, res, next) =>
