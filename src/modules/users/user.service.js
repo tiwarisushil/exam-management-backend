@@ -336,13 +336,13 @@ export async function updateUser(id, payload, actor) {
  * it all back. To block login without removing the account, disable it instead
  * (PATCH `status: "disabled"`).
  */
-export async function deleteUser(id, actor) {
+export async function deleteUser(id, actor, requiredRole) {
   if (String(id) === String(actor.id)) {
     throw ApiError.badRequest('You cannot delete your own account', { code: 'SELF_LOCKOUT' });
   }
 
   await transaction(async () => {
-    const user = await User.findById(id);
+    const user = await User.findOne({ _id: id, ...(requiredRole && { role: requiredRole }) });
     if (!user) throw ApiError.notFound('User not found');
     if (isSeat(user)) await recordUsage(-1);
     await moveToBin(User, user._id, actor);

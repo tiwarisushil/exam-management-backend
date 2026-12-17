@@ -14,7 +14,7 @@ export function nextMonth(month) {
 
 // Called in the same transaction as the account transition or first exam publication.
 // The directory write serialises concurrent changes, including UTC month rollover.
-export async function recordUsage(seatDelta = 0, examDelta = 0) {
+export async function recordUsage(seatDelta = 0, examDelta = 0, mockExamDelta = 0) {
   const org = await Organisation.findByIdAndUpdate(
     organisationId(),
     { $inc: { meterVersion: 1 } },
@@ -24,17 +24,16 @@ export async function recordUsage(seatDelta = 0, examDelta = 0) {
   const month = monthOf(new Date());
   let period = await BillingPeriod.findOne().sort('-month');
   let cursor = period ? nextMonth(period.month) : monthOf(org.createdAt);
-  const plan = await Plan.findById(org.subscription.planId)
-    .select('currency studentRate examRate')
-    .lean();
-  if (!plan) throw new Error('Organisation subscription plan missing');
+  const plan = org.subscription.planId
+    ? await Plan.findById(org.subscription.planId).select('currency studentRate examRate').lean()
+    : null;
   while (cursor <= month) {
     const price = {
       effectiveMonth: cursor,
-      currency: org.subscription.amountCurrency ?? plan.currency,
-      externalSettlement: Boolean(org.subscription.priceInterval),
-      studentRate: plan.studentRate,
-      examRate: plan.examRate,
+      currency: org.subscription.amountCurrency ?? plan?.currency ?? 'INR',
+      externalSettlement: !plan || Boolean(org.subscription.priceInterval),
+      studentRate: plan?.studentRate ?? 0,
+      examRate: plan?.examRate ?? 0,
     };
     const seats = period?.seats ?? 0;
     period = await BillingPeriod.create({
@@ -46,7 +45,7 @@ export async function recordUsage(seatDelta = 0, examDelta = 0) {
     });
     cursor = nextMonth(cursor);
   }
-  const { studentLimit, examLimit } = org.subscription ?? {};
+  const { studentLimit, examLimit, mockExamLimit } = org.subscription ?? {};
   if (seatDelta > 0 && studentLimit != null && period.seats + seatDelta > studentLimit) {
     throw ApiError.conflict('This organisation reached its active student limit', {
       code: 'STUDENT_LIMIT_REACHED',
@@ -57,6 +56,16 @@ export async function recordUsage(seatDelta = 0, examDelta = 0) {
       code: 'EXAM_LIMIT_REACHED',
     });
   }
+  if (
+    mockExamDelta > 0 &&
+    mockExamLimit != null &&
+    period.mockExams + mockExamDelta > mockExamLimit
+  ) {
+    throw ApiError.conflict('This organisation reached its mock exam limit for this UTC month', {
+      code: 'MOCK_EXAM_LIMIT_REACHED',
+    });
+  }
+  period.mockExams += mockExamDelta;
   period.seats += seatDelta;
   if (period.seats < 0) throw new Error('Invalid student seat count');
   period.peakSeats = Math.max(period.peakSeats, period.seats);
@@ -75,6 +84,7 @@ export async function billingSummary(month = monthOf(new Date())) {
     month,
     price,
     exams,
+    mockExams: period.mockExams ?? 0,
     peakSeats,
     seats,
     amountMinor: price.externalSettlement

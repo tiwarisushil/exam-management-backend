@@ -14,7 +14,8 @@ import {
   getOrganisationGenerationQuota,
 } from '#modules/questions/question-generation.quota.js';
 import { ApiError } from '#utils/api-error.js';
-import { paginationMeta, sendSuccess, sendCreated } from '#utils/api-response.js';
+import { paginationMeta, sendSuccess, sendCreated, sendNoContent } from '#utils/api-response.js';
+import { moveToBin } from '#utils/soft-delete.js';
 import { paginationQuerySchema, toMongoPagination } from '#utils/pagination.js';
 import { DATE_FIELDS, dateMatch, withDateRange } from '#utils/date-range.js';
 import { anyFieldContains } from '#utils/search.js';
@@ -53,7 +54,7 @@ export async function resolveOrganisation(req, res, next) {
     });
   }
   if (org.subscription?.expiresOn < new Date().toISOString().slice(0, 10)) {
-    throw ApiError.forbidden('This subscription has expired. Contact your administrator.', {
+    throw ApiError.forbidden('Organisation access has expired. Contact your administrator.', {
       code: 'ORGANISATION_EXPIRED',
     });
   }
@@ -83,15 +84,14 @@ function snapshot(plan, customTerms) {
   return terms;
 }
 
-async function provision({ owner, planId, customTerms, ...fields }) {
+async function provision({ owner, planId, customTerms, configuration, ...fields }) {
   const passwordHash = await hashPassword(owner.password);
   await transaction(async () => {
     const plan = planId && (await Plan.findOne({ _id: planId, ...organisationPlans }));
     if (planId && !plan) throw ApiError.badRequest('Select a plan that is available');
-    if (!plan) throw ApiError.badRequest('Select a subscription plan');
     const org = await Organisation.create({
       ...fields,
-      subscription: snapshot(plan, customTerms),
+      subscription: configuration ?? snapshot(plan, customTerms),
     });
     await withOrganisation(org._id, () =>
       User.create({ email: owner.email, fullName: owner.fullName, passwordHash, role: 'admin' }),
@@ -201,21 +201,29 @@ platformRouter.get(
         page: paginationQuerySchema.shape.page.removeDefault().optional(),
         limit: paginationQuerySchema.shape.limit.removeDefault().optional(),
         after: slug.optional(),
+        status: z.enum(['enabled', 'suspended', 'expired']).optional(),
         search: z.string().trim().max(120).optional(),
       }),
       DATE_FIELDS.created,
     ),
   }),
   async (req, res) => {
-    const { page, limit, search } = req.query;
-    const dates = dateMatch(req.query, DATE_FIELDS.created);
+    const { page, limit, search, status } = req.query;
+    const filter = dateMatch(req.query, DATE_FIELDS.created);
+    if (status) {
+      const today = new Date().toISOString().slice(0, 10);
+      // Expiry takes precedence over the enabled flag in the directory.
+      if (status === 'expired') {
+        filter['subscription.expiresOn'] = { $lt: today };
+      } else {
+        filter['subscription.expiresOn'] = { $not: { $lt: today } };
+        filter.enabled = status === 'suspended' ? false : { $ne: false };
+      }
+    }
     if (page !== undefined || limit !== undefined || search) {
       const paging = { page: page ?? 1, limit: limit ?? 20 };
       const { skip } = toMongoPagination(paging);
-      const filter = {
-        ...dates,
-        ...(search && { $or: anyFieldContains(['name', 'slug'], search) }),
-      };
+      if (search) filter.$or = anyFieldContains(['name', 'slug'], search);
       const [items, total] = await Promise.all([
         Organisation.find(filter)
           .sort('slug')
@@ -229,7 +237,7 @@ platformRouter.get(
         meta: paginationMeta({ ...paging, total }),
       });
     }
-    const filter = { ...dates, ...(req.query.after && { slug: { $gt: req.query.after } }) };
+    if (req.query.after) filter.slug = { $gt: req.query.after };
     const rows = await Organisation.find(filter)
       .sort('slug')
       .limit(51)
@@ -277,28 +285,32 @@ platformRouter.patch(
     return sendSuccess(res, plan);
   },
 );
+platformRouter.delete('/organisations/:slug', resolveManagedOrganisation, async (req, res) => {
+  await moveToBin(Organisation, req.organisation._id, { id: req.platformAdminId });
+  return sendNoContent(res);
+});
 platformRouter.patch(
   '/organisations/:slug',
   resolveManagedOrganisation,
   validate({ body: organisationUpdate }),
   async (req, res) => {
-    const { planId, customTerms, ...fields } = req.body;
+    const { planId, customTerms, configuration, ...fields } = req.body;
     await transaction(async () => {
       const org = await Organisation.findById(req.organisation._id);
-      if (planId) {
-        const plan = await Plan.findOne({ _id: planId, ...organisationPlans });
-        if (!plan) throw ApiError.notFound('Plan not found');
-        org.subscription = snapshot(plan, customTerms);
+      if (configuration || planId) {
+        const plan = planId && (await Plan.findOne({ _id: planId, ...organisationPlans }));
+        if (planId && !plan) throw ApiError.notFound('Plan not found');
+        org.subscription = configuration ?? snapshot(plan, customTerms);
         await BillingPeriod.findOneAndUpdate(
           { month: monthOf(new Date()) },
           {
             $set: {
               price: {
                 effectiveMonth: monthOf(new Date()),
-                currency: plan.currency,
-                externalSettlement: Boolean(customTerms),
-                studentRate: plan.studentRate,
-                examRate: plan.examRate,
+                currency: configuration?.amountCurrency ?? plan.currency,
+                externalSettlement: Boolean(configuration || customTerms),
+                studentRate: plan?.studentRate ?? 0,
+                examRate: plan?.examRate ?? 0,
               },
             },
           },

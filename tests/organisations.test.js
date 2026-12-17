@@ -23,6 +23,141 @@ import { User } from '#modules/users/user.model.js';
 describe('organisation boundaries', () => {
   before(setupTestEnv);
   after(teardownTestEnv);
+  it('filters organisation status before pagination and gives expiry precedence', async () => {
+    const email = 'filters@platform.test';
+    await PlatformAdmin.create({ email, passwordHash: await hashPassword(PASSWORDS.valid) });
+    const login = await request(app)
+      .post(root + '/platform/login')
+      .send({ email, password: PASSWORDS.valid })
+      .expect(200);
+    const today = new Date().toISOString().slice(0, 10);
+    for (const [slug, enabled, expiresOn] of [
+      ['filter-active', true, today],
+      ['filter-off', false, undefined],
+      ['filter-expired', false, '2000-01-01'],
+    ]) {
+      await Organisation.create({ slug, name: slug, enabled, subscription: { expiresOn, studentLimit: 1 } });
+    }
+    const list = async (status, search) => {
+      const result = await request(app)
+        .get(root + '/platform/organisations')
+        .set('authorization', 'Bearer ' + login.body.data.accessToken)
+        .query({ status, search, page: 1, limit: 1 })
+        .expect(200);
+      return result.body;
+    };
+    assert.equal((await list('enabled')).meta.total, 2);
+    assert.equal((await list('enabled', 'filter')).meta.total, 1);
+    const suspended = await list('suspended');
+    assert.equal(suspended.meta.total, 1);
+    assert.equal(suspended.data[0].slug, 'filter-off');
+    assert.equal((await list('expired')).data[0].slug, 'filter-expired');
+  });
+  it('tracks external amounts and enforces organisation limits without a plan', async () => {
+    const email = 'direct@platform.test';
+    await PlatformAdmin.create({ email, passwordHash: await hashPassword(PASSWORDS.valid) });
+    const login = await request(app)
+      .post(root + '/platform/login')
+      .send({ email, password: PASSWORDS.valid })
+      .expect(200);
+    const auth = { authorization: 'Bearer ' + login.body.data.accessToken };
+    const path = root + '/platform/organisations';
+    const configuration = {
+      studentLimit: 2,
+      examLimit: 1,
+      amountMinor: 123456,
+      mockExamLimit: 0,
+      amountCurrency: 'INR',
+    };
+    const fields = {
+      slug: 'direct-school',
+      name: 'Direct School',
+      tagline: '',
+      logoUrl: '',
+      themeColor: '#224466',
+      monthlyAiQuestionLimit: 15,
+      owner: { fullName: 'School Owner', email, password: PASSWORDS.valid },
+      configuration,
+    };
+    await request(app).post(path).set(auth).send(fields).expect(201);
+    const org = await Organisation.findOne({ slug: fields.slug });
+    assert.equal(org.subscription.planId, undefined);
+    assert.equal(org.subscription.amountMinor, 123456);
+    assert.equal(org.subscription.mockExamLimit, 0);
+    assert.equal(org.monthlyAiQuestionLimit, 15);
+    await withOrganisation(org.id, async () => {
+      await transaction(() => recordUsage(2, 1));
+      await assert.rejects(transaction(() => recordUsage(1)), { code: 'STUDENT_LIMIT_REACHED' });
+      await assert.rejects(transaction(() => recordUsage(0, 1)), { code: 'EXAM_LIMIT_REACHED' });
+      const bill = await billingSummary();
+      assert.equal(bill.price.externalSettlement, true);
+      assert.equal(bill.amountMinor, null);
+    });
+    const update = (amountMinor) =>
+      request(app)
+        .patch(path + '/' + fields.slug)
+        .set(auth)
+        .send({ configuration: { ...configuration, amountMinor, studentLimit: 3 } });
+    await update(-1).expect(422);
+    await update(0).expect(200);
+    const list = await request(app).get(path).query({ search: fields.slug }).set(auth).expect(200);
+    assert.equal(list.body.data[0].subscription.amountMinor, 0);
+    await withOrganisation(org.id, async () => {
+      await transaction(() => recordUsage(1));
+      const bill = await billingSummary();
+      assert.equal(bill.seats, 3);
+      assert.equal(bill.exams, 1);
+      assert.equal(bill.amountMinor, null);
+    });
+
+    const template = await Organisation.findOne({ slug: 'test-school' });
+    const existing = await Organisation.create({
+      slug: 'existing-school',
+      name: 'Existing School',
+      subscription: template.subscription.toObject(),
+    });
+    await withOrganisation(existing.id, () => transaction(() => recordUsage(1)));
+    await request(app)
+      .patch(path + '/' + existing.slug)
+      .set(auth)
+      .send({ configuration })
+      .expect(200);
+    const converted = await Organisation.findById(existing.id);
+    assert.equal(converted.subscription.planId, undefined);
+    assert.equal(converted.subscription.amountMinor, 123456);
+    const usage = await withOrganisation(existing.id, () => billingSummary());
+    assert.equal(usage.seats, 1);
+    assert.equal(usage.amountMinor, null);
+  });
+  it('restricts organisation deletion and recovery to platform admins', async () => {
+    const credentials = { email: 'bin@platform.test', password: PASSWORDS.valid };
+    await PlatformAdmin.create({
+      email: credentials.email,
+      passwordHash: await hashPassword(credentials.password),
+    });
+    const platform = root + '/platform';
+    const login = await request(app).post(platform + '/login').send(credentials).expect(200);
+    const auth = { authorization: 'Bearer ' + login.body.data.accessToken };
+    const { email, password } = await createUser();
+    const tenant = await request(app).post(prefix + '/auth/login').send({ email, password }).expect(200);
+    const admin = { authorization: 'Bearer ' + tenant.body.data.accessToken };
+    const target = await Organisation.findOne({ slug: 'test-school' });
+    const path = platform + '/organisations/test-school';
+    const bin = platform + '/learning/recycle-bin/organisation';
+    const item = bin + '/' + target.id;
+    await request(app).delete(path).set(admin).expect(403);
+    await request(app).get(prefix + '/recycle-bin/organisation').set(admin).expect(403);
+    await request(app).delete(path).set(auth).expect(204);
+    await request(app).get(prefix + '/branding').expect(404);
+    const directory = await request(app).get(platform + '/organisations').set(auth).expect(200);
+    assert.ok(!directory.body.data.some((org) => org.slug === target.slug));
+    const deleted = await request(app).get(bin).set(auth).expect(200);
+    assert.equal(deleted.body.data[0].id, target.id);
+    await request(app).delete(item).set(auth).expect(403);
+    await request(app).post(item + '/restore').set(auth).expect(200);
+    await request(app).get(prefix + '/branding').expect(200);
+    assert.equal((await Organisation.findById(target.id)).slug, target.slug);
+  });
   it('uploads and publishes an organisation sign-in logo as an organisation admin', async (test) => {
     const admin = await createUser();
     const student = await createUser({ role: 'student' });

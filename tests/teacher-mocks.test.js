@@ -8,6 +8,9 @@ import { Batch } from '#modules/batches/batch.model.js';
 import { renameBatch, updateBatchTeachers } from '#modules/batches/batch.service.js';
 import { SchoolClass } from '#modules/classes/class.model.js';
 import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
+import { MockExamSnapshot } from '#modules/mock-exams/mock-exam-snapshot.model.js';
+import { Organisation } from '#modules/organisations/models.js';
+import { billingSummary } from '#modules/organisations/billing.js';
 import { Question } from '#modules/questions/question.model.js';
 import { Result } from '#modules/reports/result.model.js';
 import { User } from '#modules/users/user.model.js';
@@ -332,6 +335,31 @@ describe('teacher mock exams', () => {
       batches: ['Evening', 'Morning'],
       classIds: [],
     });
+  });
+
+  it('counts first mock publications separately and keeps blocked drafts retryable', async () => {
+    const limit = (value) =>
+      Organisation.updateOne({ slug: 'test-school' }, { $set: { 'subscription.mockExamLimit': value } });
+    const publish = (path) =>
+      request(app).post(path + '/publish').set(headers).send({ audience: { mode: 'current' } });
+    const first = await buildPaper();
+    const second = await buildPaper();
+    await limit(0);
+    const blocked = await publish(first.path).expect(409);
+    assert.equal(blocked.body.error.code, 'MOCK_EXAM_LIMIT_REACHED');
+    assert.equal(await MockExamSnapshot.countDocuments({ mockExamId: first.id }), 0);
+    await limit(1);
+    expectStatus(await publish(first.path), 200);
+    await publish(second.path).expect(409);
+    const admin = await login({ role: 'admin' });
+    await request(app).post(first.path + '/unpublish').set(admin.headers).expect(200);
+    expectStatus(await publish(first.path), 200);
+    const usage = await billingSummary();
+    assert.equal(usage.mockExams, 1);
+    assert.equal(usage.exams, 0);
+    await limit(null);
+    expectStatus(await publish(second.path), 200);
+    assert.equal((await billingSummary()).mockExams, 2);
   });
 
   it('publishes only to the saved batches and leaves other students outside the mock', async () => {

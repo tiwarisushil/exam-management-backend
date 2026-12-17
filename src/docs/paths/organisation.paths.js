@@ -92,7 +92,7 @@ const entries = [
   [
     'patch',
     '/platform/organisations/{slug}',
-    'Edit branding, access or subscription',
+    'Edit branding, access, usage limits or the externally handled amount',
     organisationUpdate,
   ],
   ['get', '/admin/analytics', 'Read organisation analytics'],
@@ -102,7 +102,7 @@ const entries = [
   [
     'get',
     '/platform/organisations',
-    'List organisations with their plans and monthly AI question quotas',
+    'List organisations with their recorded amounts, limits and monthly AI question quotas',
   ],
   ['post', '/platform/organisations', 'Create an organisation and its administrator', creation],
   ['post', '/platform/organisations/logo', 'Upload a logo before creating an organisation'],

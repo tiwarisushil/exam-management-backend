@@ -1,6 +1,7 @@
 import {Topic} from '#modules/topics/topic.model.js';
 import { reserveIndividualQuota, consumeQuestionQuota, releaseQuestionQuota } from '#modules/questions/question-generation.quota.js';
 import { Exam } from '#modules/exams/exam.model.js';
+import { getRedis } from '#loaders/redis.js';
 import assert from 'node:assert/strict';
 import process from 'node:process';
 import { createHmac,randomUUID } from 'node:crypto';
@@ -167,6 +168,70 @@ describe('Individual learning and the Global bank', () => {
     assert.match(session.headers['set-cookie'][0], /Path=\/api\/v1\/individual\/auth/);
     return { session, token: bearer(data(session).accessToken) };
   }
+
+  it('lets only platform admins suspend and re-enable individuals', async () => {
+    const { token, session } = await signup('suspend@exam.test');
+    const accounts = learning + '/accounts';
+    const account = async () =>
+      data(await request(app).get(accounts).set(superAdmin).expect(status(200)))[0];
+    const path = accounts + '/' + (await account())._id + '/status';
+    const change = (value, actor = superAdmin) =>
+      request(app).patch(path).set(actor).send({ status: value });
+    await change('disabled', token).expect(status(403));
+    await change('invalid').expect(status(422));
+    await change('disabled').expect(status(200));
+    assert.equal((await account()).status, 'disabled');
+    const filtered = async (value) =>
+      (await request(app).get(accounts).set(superAdmin).query({ status: value }).expect(status(200)))
+        .body.meta.total;
+    assert.equal(await filtered('suspended'), 1);
+    assert.equal(await filtered('enabled'), 0);
+    await request(app)
+      .get(individual + '/profile')
+      .set(token)
+      .expect(status(403));
+    await change('active').expect(status(200));
+    assert.equal((await account()).status, 'active');
+    assert.equal(await filtered('enabled'), 1);
+    assert.equal(await filtered('suspended'), 0);
+    await request(app)
+      .post(individual + '/auth/refresh')
+      .set('Cookie', session.headers['set-cookie'][0].split(';')[0])
+      .send({})
+      .expect(status(401));
+    // Simulate the end of the signup OTP cooldown for this test account.
+    await getRedis().del('individual:auth:otp-resend:suspend@exam.test');
+    const challenge = await request(app)
+      .post(individual + '/auth/otp/request')
+      .send({ email: 'suspend@exam.test' })
+      .expect(status(202));
+    await request(app)
+      .post(individual + '/auth/login')
+      .send({ challengeId: data(challenge).challengeId, code: '654321' })
+      .expect(status(200));
+  });
+
+  it('lets only platform admins move an individual to the bin and restore it', async () => {
+    const { token } = await signup('remove@exam.test');
+    const accounts = learning + '/accounts';
+    const list = async () =>
+      data(await request(app).get(accounts).set(superAdmin).expect(status(200)));
+    const [{ _id: id }] = await list();
+    const path = accounts + '/' + id;
+    await request(app).delete(path).set(token).expect(status(403));
+    await request(app).delete(path).set(superAdmin).expect(status(204));
+    assert.deepEqual(await list(), []);
+    await request(app)
+      .get(individual + '/profile')
+      .set(token)
+      .expect(status(403));
+    await request(app).delete(path).set(superAdmin).expect(status(404));
+    await request(app)
+      .post(learning + '/recycle-bin/user/' + id + '/restore')
+      .set(superAdmin)
+      .expect(status(200));
+    assert.equal((await list())[0]._id, id);
+  });
 
   it('protects bundle trials and verifies one-time purchases across shared tests and archives', async (t) => {
     const { token } = await signup('bundle@exam.test');

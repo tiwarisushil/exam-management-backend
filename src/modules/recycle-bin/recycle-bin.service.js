@@ -1,6 +1,8 @@
 import { dateBounds } from '#utils/date-range.js';
 import { transaction } from '#utils/transaction.js';
 import { isSeat, recordUsage } from '#modules/organisations/billing.js';
+import { Organisation } from '#modules/organisations/models.js';
+import { inPlatformScope } from '#modules/organisations/platform-scope.js';
 import { purgeBoard } from '#modules/boards/board.service.js';
 import { Board } from '#modules/boards/board.model.js';
 import { purgeClass } from '#modules/classes/class.service.js';
@@ -32,6 +34,13 @@ import { takeFromBin } from '#utils/soft-delete.js';
  *  - `purge`           the "delete forever" routine, which checks that nothing still needs it.
  */
 const BIN_TYPES = {
+  organisation: {
+    Model: Organisation,
+    describe: (item) => ({ title: item.name, subtitle: item.slug }),
+    purge: () => {
+      throw ApiError.forbidden('Organisations can only be restored.');
+    },
+  },
   question: {
     get Model() {
       return questionBankForScope();
@@ -93,7 +102,15 @@ const BIN_TYPES = {
     }),
     ensureCanRestore: async (item) => {
       await assertSubjectsExist([item.subjectId], 'topic');
-      if (item.parentId && !(await Topic.exists({_id:item.parentId, subjectId:item.subjectId, isActive:true, parentId:null})))
+      if (
+        item.parentId &&
+        !(await Topic.exists({
+          _id: item.parentId,
+          subjectId: item.subjectId,
+          isActive: true,
+          parentId: null,
+        }))
+      )
         throw ApiError.conflict('Restore the parent topic first');
     },
     purge: (item) => purgeTopic(item),
@@ -108,22 +125,28 @@ const BIN_TYPES = {
 
 export const BIN_TYPE_NAMES = Object.keys(BIN_TYPES);
 
+function scopedType(type) {
+  if (type === 'organisation' && !inPlatformScope()) throw ApiError.forbidden();
+  return BIN_TYPES[type];
+}
+
 /** How many records of each kind are in the bin. */
 export async function getBinSummary() {
+  const types = BIN_TYPE_NAMES.filter((type) => type !== 'organisation' || inPlatformScope());
   const counts = await Promise.all(
-    BIN_TYPE_NAMES.map((type) =>
+    types.map((type) =>
       BIN_TYPES[type].Model.countDocuments({ deletedAt: { $ne: null } }).setOptions({
         includeDeleted: true,
       }),
     ),
   );
-  return Object.fromEntries(BIN_TYPE_NAMES.map((type, index) => [type, counts[index]]));
+  return Object.fromEntries(types.map((type, index) => [type, counts[index]]));
 }
 
 /** One page of a kind of record in the bin, most recently deleted first. */
 export async function listBinItems(type, query) {
   const { page, limit } = query;
-  const { Model, populate = [] } = BIN_TYPES[type];
+  const { Model, populate = [] } = scopedType(type);
   const filter = { deletedAt: { $ne: null, ...dateBounds(query) } };
   const { skip } = toMongoPagination({ page, limit });
 
@@ -133,7 +156,10 @@ export async function listBinItems(type, query) {
       .sort('-deletedAt')
       .skip(skip)
       .limit(limit)
-      .populate([...populate, { path: 'deletedBy', select: 'fullName' }]),
+      .populate([
+        ...populate,
+        { path: 'deletedBy', select: type === 'organisation' ? 'email' : 'fullName' },
+      ]),
     Model.countDocuments(filter).setOptions({ includeDeleted: true }),
   ]);
 
@@ -160,7 +186,7 @@ export async function purgeItem(type, id, actor) {
 }
 
 async function findBinItem(type, id) {
-  const { Model } = BIN_TYPES[type];
+  const { Model } = scopedType(type);
   const item = await Model.findOne({ _id: id, deletedAt: { $ne: null } }).setOptions({
     includeDeleted: true,
   });
@@ -194,6 +220,8 @@ function toBinItem(type, item) {
     title,
     subtitle,
     deletedAt: item.deletedAt,
-    deletedBy: item.deletedBy ? { id: item.deletedBy.id, fullName: item.deletedBy.fullName } : null,
+    deletedBy: item.deletedBy
+      ? { id: item.deletedBy.id, fullName: item.deletedBy.fullName ?? item.deletedBy.email }
+      : null,
   };
 }

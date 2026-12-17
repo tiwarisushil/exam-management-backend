@@ -1,4 +1,5 @@
 import { Schema, model } from 'mongoose';
+import { softDeletePlugin } from '#utils/soft-delete.js';
 import { tenantModel } from './tenant-model.js';
 
 const price = new Schema(
@@ -40,11 +41,13 @@ export const Plan = model(
 );
 const subscription = new Schema(
   {
-    planId: { type: Schema.Types.ObjectId, required: true },
-    name: { type: String, required: true },
-    tier: { type: String, enum: ['basic', 'pro', 'custom'], required: true },
+    // Older organisations retain their plan snapshot until configured directly.
+    planId: Schema.Types.ObjectId,
+    name: String,
+    tier: { type: String, enum: ['basic', 'pro', 'custom'] },
     studentLimit: { type: Number, default: null },
     examLimit: { type: Number, default: null },
+    mockExamLimit: { type: Number, min: 0, default: null },
     amountMinor: { type: Number, min: 0 },
     amountCurrency: String,
     priceInterval: { type: String, enum: ['monthly', 'yearly'] },
@@ -86,7 +89,7 @@ export const Organisation = model(
       generationQuotaVersion: { type: Number, default: 0, select: false },
     },
     { timestamps: true },
-  ),
+  ).plugin(softDeletePlugin, { platform: true }),
 );
 export const PlatformAdmin = model(
   'PlatformAdmin',
@@ -101,6 +104,7 @@ const periodSchema = new Schema({
   seats: Number,
   peakSeats: Number,
   exams: Number,
+  mockExams: { type: Number, default: 0 },
 });
 periodSchema.index({ organisationId: 1, month: 1 }, { unique: true });
 export const BillingPeriod = tenantModel('BillingPeriod', periodSchema);

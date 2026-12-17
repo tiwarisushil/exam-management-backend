@@ -59,8 +59,16 @@ import { settingRouter } from '#modules/settings/setting.routes.js';
 import { subjectRouter } from '#modules/subjects/subject.routes.js';
 import { topicRouter } from '#modules/topics/topic.routes.js';
 import { User, USER_STATUS } from '#modules/users/user.model.js';
+import { revokeAllSessions } from '#modules/auth/refresh-session.store.js';
+import { deleteUser } from '#modules/users/user.service.js';
 import { ApiError } from '#utils/api-error.js';
-import { paginationMeta, sendAccepted, sendCreated, sendSuccess } from '#utils/api-response.js';
+import {
+  paginationMeta,
+  sendAccepted,
+  sendCreated,
+  sendNoContent,
+  sendSuccess,
+} from '#utils/api-response.js';
 import { toMongoPagination, paginationQuerySchema } from '#utils/pagination.js';
 import { DATE_FIELDS, dateMatch, withDateRange } from '#utils/date-range.js';
 import { escapeRegex } from '#utils/search.js';
@@ -368,15 +376,19 @@ individualAdminRouter.get(
   '/accounts',
   validate({
     query: withDateRange(
-      paginationQuerySchema.extend({ search: z.string().trim().max(120).optional() }),
+      paginationQuerySchema.extend({
+        search: z.string().trim().max(120).optional(),
+        status: z.enum(['enabled', 'suspended']).optional(),
+      }),
       DATE_FIELDS.accounts,
     ),
   }),
   async (req, res) => {
-    const { page, limit, search } = req.query;
+    const { page, limit, search, status } = req.query;
     const { skip } = toMongoPagination({ page, limit });
     const filter = {
       role: ROLES.INDIVIDUAL,
+      ...(status && { status: status === 'enabled' ? USER_STATUS.ACTIVE : USER_STATUS.DISABLED }),
       ...dateMatch(req.query, DATE_FIELDS.accounts),
       ...(search && { fullName: { $regex: escapeRegex(search), $options: 'i' } }),
     };
@@ -386,12 +398,37 @@ individualAdminRouter.get(
         .skip(skip)
         .limit(limit)
         .select(
-          'fullName email academicProfile.classId academicProfile.boardId individualPlanId aiQuotaId createdAt',
+          'fullName email status academicProfile.classId academicProfile.boardId individualPlanId aiQuotaId createdAt',
         )
         .lean(),
       User.countDocuments(filter),
     ]);
     return sendSuccess(res, items, { meta: paginationMeta({ page, limit, total }) });
+  },
+);
+individualAdminRouter.patch(
+  '/accounts/:id/status',
+  validate({
+    params: idParamSchema,
+    body: z.strictObject({ status: z.enum(USER_STATUS) }),
+  }),
+  async (req, res) => {
+    const user = await User.findOneAndUpdate(
+      { _id: req.params.id, role: ROLES.INDIVIDUAL },
+      { $set: { status: req.body.status } },
+      { new: true },
+    ).select('status');
+    if (!user) throw ApiError.notFound('Individual account not found');
+    if (user.status === USER_STATUS.DISABLED) await revokeAllSessions(user.id);
+    return sendSuccess(res, { status: user.status });
+  },
+);
+individualAdminRouter.delete(
+  '/accounts/:id',
+  validate({ params: idParamSchema }),
+  async (req, res) => {
+    await deleteUser(req.params.id, req.user, ROLES.INDIVIDUAL);
+    return sendNoContent(res);
   },
 );
 individualAdminRouter.patch(

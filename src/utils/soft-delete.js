@@ -16,13 +16,17 @@ import { Schema } from 'mongoose';
  *    deleted records there by hand (match `deletedAt: null`);
  *  - `updateOne` / `updateMany` still reach deleted records, which is what cleanup wants.
  */
-export function softDeletePlugin(schema) {
+export function softDeletePlugin(schema, { platform = false } = {}) {
   schema.add({
     deletedAt: { type: Date, default: null },
-    deletedBy: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    deletedBy: {
+      type: Schema.Types.ObjectId,
+      ref: platform ? 'PlatformAdmin' : 'User',
+      default: null,
+    },
   });
 
-  schema.index({ organisationId: 1, deletedAt: 1 });
+  schema.index(platform ? { deletedAt: 1 } : { organisationId: 1, deletedAt: 1 });
 
   function hideDeleted() {
     if (!this.getOptions().includeDeleted) this.where({ deletedAt: null });

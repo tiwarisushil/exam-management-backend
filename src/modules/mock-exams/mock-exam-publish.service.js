@@ -10,6 +10,7 @@ import { updatePaperThumbnail } from '#modules/exams/paper-thumbnail.service.js'
 import { prepareGroupAudience } from '#modules/exams/paper-audience.js';
 import { reserveCustomBatches } from '#modules/batches/batch-catalog.js';
 import { inPlatformScope } from '#modules/organisations/platform-scope.js';
+import { recordUsage } from '#modules/organisations/billing.js';
 import { resolveMarks } from '#modules/exams/marking.js';
 import { savePaperThumbnail } from '#modules/media/s3-storage.js';
 import { getMockExam, getPublishReadiness } from '#modules/mock-exams/mock-exam-detail.service.js';
@@ -99,27 +100,8 @@ export async function publishMockExam(id, user, thumbnail, audience) {
     .select('version');
   const version = Math.max(mockExam.snapshotVersion, latest?.version ?? 0) + 1;
 
-  await MockExamSnapshot.create({
-    mockExamId: mockExam._id,
-    version,
-    markingScheme: mockExam.markingScheme,
-    sections,
-    paper,
-    answerKey,
-    totalMarks,
-    durationMinutes: mockExam.durationMinutes,
-    settings: toMockSettings(mockExam.settings.toObject()),
-    publishedBy: user.id,
-  });
-
   let thumbnailUrl;
-  try {
-    if (Buffer.isBuffer(thumbnail)) thumbnailUrl = await savePaperThumbnail(thumbnail, mockExam.id);
-    await warmSnapshotCache(mockExam, version, { sections, paper, answerKey, totalMarks });
-  } catch (error) {
-    await MockExamSnapshot.deleteOne({ mockExamId: mockExam._id, version });
-    throw error;
-  }
+  if (Buffer.isBuffer(thumbnail)) thumbnailUrl = await savePaperThumbnail(thumbnail, mockExam.id);
 
   await transaction(async () => {
     const current = await loadMockExam(id, user);
@@ -138,6 +120,20 @@ export async function publishMockExam(id, user, thumbnail, audience) {
       current.organisationAudience = { batches: [], classIds: [] };
       current.excludedStudentIds = [];
     }
+    // Unpublishing retains the version, so only the first publication uses a slot.
+    if (!inPlatformScope() && !current.snapshotVersion) await recordUsage(0, 0, 1);
+    await MockExamSnapshot.create({
+      mockExamId: mockExam._id,
+      version,
+      markingScheme: mockExam.markingScheme,
+      sections,
+      paper,
+      answerKey,
+      totalMarks,
+      durationMinutes: mockExam.durationMinutes,
+      settings: toMockSettings(mockExam.settings.toObject()),
+      publishedBy: user.id,
+    });
     current.status = EXAM_STATUS.PUBLISHED;
     if (thumbnailUrl) current.thumbnailUrl = thumbnailUrl;
     current.snapshotVersion = version;
@@ -147,6 +143,9 @@ export async function publishMockExam(id, user, thumbnail, audience) {
     await current.save();
   });
 
+  await warmSnapshotCache(mockExam, version, { sections, paper, answerKey, totalMarks }).catch(
+    (err) => log.warn({ err, mockExamId: id, version }, 'Could not cache published mock exam'),
+  );
   log.info(
     { mockExamId: id, version, questions: paper.length, sections: sections.length },
     'Mock exam published',

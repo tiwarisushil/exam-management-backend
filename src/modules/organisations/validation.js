@@ -49,6 +49,14 @@ const rates = z.object({
 export const planSelection = z.object({ planId: z.string().regex(/^[a-f\d]{24}$/i) });
 const organisationLimit = z.number().int().min(1).max(1_000_000);
 const monthlyAiQuestionLimit = z.number().int().min(0).max(1_000_000).nullable().optional();
+const configuration = z.strictObject({
+  studentLimit: organisationLimit.nullable(),
+  examLimit: organisationLimit.nullable(),
+  mockExamLimit: z.number().int().min(0).max(1_000_000).nullable().optional(),
+  expiresOn: z.iso.date().optional(),
+  amountMinor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  amountCurrency: rates.shape.currency.default('INR'),
+});
 const customTerms = z.object({
   studentLimit: organisationLimit,
   examLimit: organisationLimit,
@@ -58,17 +66,24 @@ const customTerms = z.object({
   }),
   amountMinor: z.number().int().min(0).max(100_000_000).optional(),
 });
-export const creation = branding.extend({
-  monthlyAiQuestionLimit,
-  slug: slug.refine((value) => !['individual', 'login'].includes(value), 'This URL is reserved'),
-  ...planSelection.shape,
-  owner: z.object({
-    fullName: z.string().trim().min(2).max(120),
-    email: emailSchema,
-    password: passwordSchema,
-  }),
-  customTerms: customTerms.optional(),
-});
+export const creation = branding
+  .extend({
+    monthlyAiQuestionLimit,
+    slug: slug.refine((value) => !['individual', 'login'].includes(value), 'This URL is reserved'),
+    planId: planSelection.shape.planId.optional(),
+    configuration: configuration.optional(),
+    owner: z.object({
+      fullName: z.string().trim().min(2).max(120),
+      email: emailSchema,
+      password: passwordSchema,
+    }),
+    customTerms: customTerms.optional(),
+  })
+  .refine(
+    (fields) =>
+      fields.configuration ? !fields.planId && !fields.customTerms : Boolean(fields.planId),
+    'Provide the organisation configuration',
+  );
 
 export const planInput = rates
   .extend({
@@ -86,7 +101,14 @@ export const organisationUpdate = branding
   .extend({
     monthlyAiQuestionLimit,
     enabled: z.boolean().optional(),
+    configuration: configuration.optional(),
     planId: planSelection.shape.planId.optional(),
     customTerms: customTerms.optional(),
   })
-  .refine((fields) => !fields.customTerms || fields.planId, 'Select a plan for the custom terms');
+  .refine(
+    (fields) =>
+      fields.configuration
+        ? !fields.planId && !fields.customTerms
+        : !fields.customTerms || fields.planId,
+    'Invalid organisation configuration',
+  );
