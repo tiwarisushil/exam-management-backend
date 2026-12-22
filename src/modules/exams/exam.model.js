@@ -10,6 +10,7 @@ import { softDeletePlugin } from '#utils/soft-delete.js';
 
 const examSettingsSchema = new Schema(
   {
+    cameraEnabled: { type: Boolean, default: false },
     shuffleQuestions: { type: Boolean, default: true },
     shuffleOptions: { type: Boolean, default: true },
     graceSeconds: { type: Number, min: 0, max: 600, default: 60 },

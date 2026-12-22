@@ -471,6 +471,7 @@ export const schemas = {
   ExamSettings: {
     type: 'object',
     properties: {
+      cameraEnabled: { type: 'boolean', default: false },
       shuffleQuestions: { type: 'boolean' },
       shuffleOptions: { type: 'boolean' },
       graceSeconds: { type: 'integer', example: 60 },

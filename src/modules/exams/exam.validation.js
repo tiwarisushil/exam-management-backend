@@ -17,6 +17,7 @@ import { objectIdSchema } from '#utils/validators.js';
 export { idParamSchema } from '#utils/validators.js';
 
 const settingsShape = {
+  cameraEnabled: z.boolean(),
   shuffleQuestions: z.boolean(),
   shuffleOptions: z.boolean(),
   graceSeconds: z.number().int().min(0).max(600),

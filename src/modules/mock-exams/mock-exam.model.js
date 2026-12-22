@@ -16,6 +16,7 @@ export const managedMockFilter = { ownerId: { $exists: false } };
  */
 const settingsSchema = new Schema(
   {
+    cameraEnabled: { type: Boolean, default: false },
     shuffleQuestions: { type: Boolean, default: true },
     shuffleOptions: { type: Boolean, default: true },
     allowReview: { type: Boolean, default: true },

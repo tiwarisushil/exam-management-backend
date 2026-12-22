@@ -87,7 +87,7 @@ export async function listMine(user, requestedBundle) {
           excludedStudentIds: { $ne: student._id },
         })
           .select(
-            'title thumbnailUrl scheduleStart scheduleEnd durationMinutes totalMarks description resultsPublishedAt',
+            'settings.cameraEnabled title thumbnailUrl scheduleStart scheduleEnd durationMinutes totalMarks description resultsPublishedAt',
           )
           .sort({ scheduleStart: 1 })
           .lean()
@@ -95,7 +95,7 @@ export async function listMine(user, requestedBundle) {
     mockExamIds.length
       ? MockExam.find({ _id: { $in: mockExamIds }, status: EXAM_STATUS.PUBLISHED })
           .select(
-            'title thumbnailUrl durationMinutes totalMarks description listedOnLanding organisationAudience eligibility bundleOnly planIds price ownerId excludedStudentIds',
+            'settings.cameraEnabled title thumbnailUrl durationMinutes totalMarks description listedOnLanding organisationAudience eligibility bundleOnly planIds price ownerId excludedStudentIds',
           )
           .sort({ publishedAt: -1, _id: 1 })
           .lean()
@@ -947,6 +947,7 @@ function serializeLobbyItem(paper, attempt, sourceType, extras = {}) {
   return {
     id: String(paper._id),
     kind: sourceType,
+    cameraEnabled: paper.settings?.cameraEnabled === true,
     title: paper.title,
     thumbnailUrl: paper.thumbnailUrl ?? null,
     description: paper.description ?? '',

@@ -331,6 +331,7 @@ export function attemptResponses(individual, direct = false) {
       ...(!individual && schedule),
       status,
       settings: obj('Rules for this attempt.', {
+        cameraEnabled: f('Show the local camera preview.', false),
         shuffleQuestions: f('Server has randomised the question order.', true),
         shuffleOptions: f('Server has randomised answer options.', false),
         allowReview: f('Review is allowed.', true),
