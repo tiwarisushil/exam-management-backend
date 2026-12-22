@@ -70,6 +70,9 @@ function publicMedia(summary, parameters, responses) {
     get: {
       tags: [TAG],
       summary,
+      description: responses[302]
+        ? 'Use the stable media URL in an image element. Follow the redirect each time the signed URL expires.'
+        : 'Use the URL returned by the upload endpoint as the image source. The response contains image bytes.',
       security: [],
       parameters: parameters.map((name) => ({
         name,

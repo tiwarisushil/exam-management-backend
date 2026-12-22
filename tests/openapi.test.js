@@ -31,9 +31,11 @@ function registeredOperations() {
       const raw = typeof layer.rawPath === 'string' && layer.rawPath !== '/' ? layer.rawPath : '';
 
       if (layer.route) {
-        const path = normalize(`${mount}${layer.route.path}`);
-        for (const method of Object.keys(layer.route.methods)) {
-          if (method !== '_all') operations.push(`${method.toUpperCase()} ${path}`);
+        for (const route of [layer.route.path].flat()) {
+          const path = normalize(`${mount}${route}`);
+          for (const method of Object.keys(layer.route.methods)) {
+            if (method !== '_all') operations.push(`${method.toUpperCase()} ${path}`);
+          }
         }
       } else if (layer.handle?.stack) {
         walk(layer.handle.stack, `${mount}${raw}`);
@@ -66,6 +68,73 @@ function collectRefs(node, found = []) {
 }
 
 describe('openapi document', () => {
+  for (const [audience, scope, expected, excluded] of [
+    [
+      'individual',
+      '/individual/',
+      '/practice',
+      ['/bundles/webhook', '/attempts/{examId}/start', '/analytics/heatmap'],
+    ],
+    [
+      'students',
+      '/orgs/{slug}/',
+      '/direct-exams/{token}/verify',
+      ['/auth/register', '/admin/people', '/users', '/billing'],
+    ],
+  ]) {
+    it('serves an isolated Swagger UI and valid spec for ' + audience, async () => {
+      const base = prefix + config.docs.path + '/' + audience;
+      const { body } = await request(app)
+        .get(base + '/openapi.json')
+        .expect(200);
+      await SwaggerParser.validate(structuredClone(body));
+      assert.ok(body.paths[scope + expected.slice(1)].post);
+      assert.ok(body.paths[scope + 'auth/login'].post);
+      assert.ok(body.paths[scope + 'attempts/{id}/answers'].put);
+      assert.ok(!body.components.schemas.AdminOverview);
+      function checkFields(schema, location) {
+        if (schema.$ref) {
+          checkFields(body.components.schemas[schema.$ref.split('/').pop()], location);
+          return;
+        }
+        for (const [key, property] of Object.entries(schema.properties ?? {})) {
+          assert.ok(property.description, `${location}.${key} needs a description`);
+          checkFields(property, location + '.' + key);
+        }
+        if (schema.items) checkFields(schema.items, location + '[]');
+        for (const branch of schema.oneOf ?? schema.anyOf ?? []) checkFields(branch, location);
+      }
+      for (const [path, methods] of Object.entries(body.paths)) {
+        for (const [method, op] of Object.entries(methods)) {
+          const label = method + ' ' + path;
+          for (const param of op.parameters ?? []) {
+            assert.ok(param.description && param.example !== undefined, label + ' ' + param.name);
+          }
+          for (const payload of [op.requestBody, ...Object.values(op.responses)]) {
+            const json = payload?.content?.['application/json'];
+            if (!json) continue;
+            assert.ok(json.example || Object.keys(json.examples ?? {}).length, label);
+            checkFields(json.schema, label);
+          }
+        }
+      }
+      for (const path of Object.keys(body.paths)) {
+        assert.ok(path.startsWith(scope), path);
+        assert.ok(!excluded.includes('/' + path.slice(scope.length)), path);
+      }
+      assert.deepEqual(Object.keys(body.paths[scope + 'branding']), ['get']);
+      const ui = await request(app)
+        .get(base + '/')
+        .expect(200);
+      assert.ok(ui.text.includes(body.info.title));
+      const init = await request(app)
+        .get(base + '/swagger-ui-init.js')
+        .expect(200);
+      assert.ok(init.text.includes(body.info.title));
+      assert.ok(!init.text.includes('/platform/login'));
+    });
+  }
+
   it('declares the expected top-level shape', () => {
     assert.equal(document.openapi, '3.0.3');
     assert.ok(document.info.title);
@@ -86,12 +155,14 @@ describe('openapi document', () => {
     assert.deepEqual(operations, registeredOperations().filter(generation));
   });
 
-  it('gives every operation a tag, a summary and a success response', () => {
+  it('gives every operation usage guidance, a tag and an explicit response', () => {
     for (const [path, item] of Object.entries(document.paths)) {
       for (const [method, operation] of Object.entries(item)) {
         const label = `${method.toUpperCase()} ${path}`;
 
         assert.ok(operation.summary, `${label} needs a summary`);
+        assert.ok(operation.description, `${label} needs usage guidance`);
+        assert.ok(!operation.responses['2XX'], `${label} needs a specific status`);
         assert.ok(operation.tags?.length, `${label} needs a tag`);
 
         const declaredTags = new Set(document.tags.map((tag) => tag.name));
@@ -100,6 +171,11 @@ describe('openapi document', () => {
         }
 
         const codes = Object.keys(operation.responses ?? {});
+        if (path.startsWith('/individual/analytics/') && !path.endsWith('/me/learning')) {
+          assert.ok(operation.responses[403]);
+          assert.ok(!operation.responses[200]);
+          continue;
+        }
         if (path.startsWith('/media/logos/') || path.startsWith('/media/thumbnails/')) {
           assert.deepEqual(operation.security, []);
           assert.ok(operation.responses[302]?.headers.Location);
@@ -130,6 +206,9 @@ describe('openapi document', () => {
       'code',
     ]);
     assert.ok(login.responses[200].headers['Set-Cookie']);
+    for (const route of ['register', 'otp/request']) {
+      assert.ok(document.paths['/individual/auth/' + route].post.responses[422]);
+    }
   });
 
   it('resolves every internal $ref', () => {
@@ -208,5 +287,21 @@ describe('openapi document', () => {
       .expect('content-type', /html/);
 
     assert.match(ui.text, /swagger-ui/i);
+  });
+
+  it('executes public operations using the server and paths published by Swagger', async () => {
+    const { body } = await request(app)
+      .get(`${prefix}${config.docs.path}/openapi.json`)
+      .expect(200);
+    for (const path of ['/health/live', '/health/info', '/individual/branding']) {
+      const operation = body.paths[path].get;
+      assert.deepEqual(operation.security, []);
+      const response = await request(app)
+        .get(body.servers[0].url + path)
+        .expect(200);
+      assert.ok(operation.responses[response.status]);
+      assert.equal(response.body.success, true);
+      assert.ok(response.body.data);
+    }
   });
 });

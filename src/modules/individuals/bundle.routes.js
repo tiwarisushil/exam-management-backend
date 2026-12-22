@@ -29,7 +29,7 @@ export const bundleAdmin = Router();
 export const bundleLearner = Router();
 const params = idParamSchema;
 const published = { ...managedMockFilter, status: EXAM_STATUS.PUBLISHED };
-const input = z.strictObject({
+export const bundleInput = z.strictObject({
   name: z.string().trim().min(2).max(160),
   description: z.string().trim().max(5000).default(''),
   thumbnailUrl: z
@@ -118,8 +118,8 @@ async function save(req, res) {
   if (!updated) throw ApiError.notFound('Bundle not found');
   return sendSuccess(res, updated);
 }
-bundleAdmin.post('/', parseBundle, validate({ body: input }), save);
-bundleAdmin.patch('/:id', parseBundle, validate({ params, body: input }), save);
+bundleAdmin.post('/', parseBundle, validate({ body: bundleInput }), save);
+bundleAdmin.patch('/:id', parseBundle, validate({ params, body: bundleInput }), save);
 bundleAdmin.get('/', async (req, res) => {
   const [categories, bundles, mocks] = await Promise.all([
     ExamCategory.find()

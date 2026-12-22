@@ -26,6 +26,7 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 const kindParam = z.enum(['exam', 'mock']);
+export { period, listQuery };
 
 async function loadViewer(req, _res, next) {
   req.viewer = await viewerFor(req);

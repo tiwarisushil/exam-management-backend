@@ -1,3 +1,4 @@
+import { documentLearnerPaths } from './learner-documents.js';
 import { publicMediaPaths } from '#docs/paths/media.paths.js';
 import { scopedPaths } from '#docs/paths/organisation.paths.js';
 import { readFileSync } from 'node:fs';
@@ -12,6 +13,29 @@ const { version } = JSON.parse(
 );
 
 const tags = [
+  {
+    name: 'Learning',
+    description:
+      'Curriculum coverage and learning recommendations. Individual accounts can only use me/learning.',
+  },
+  {
+    name: 'Insights',
+    description: 'Performance dashboards for learners, staff and administrators.',
+  },
+  {
+    name: 'Bundles',
+    description: 'Individual test series, purchases and platform catalogue management.',
+  },
+  {
+    name: 'Individual',
+    description: 'Independent learners, email verification and practice papers.',
+  },
+  {
+    name: 'Platform',
+    description: 'Super administrator operations. Sign in through /platform/login.',
+  },
+  { name: 'Mock exams', description: 'Create, publish and analyse mock papers.' },
+  { name: 'Notifications', description: 'Personal inbox and read state.' },
   {
     name: 'Organisations',
     description: 'Organisation administration, billing and scoped services.',
@@ -49,9 +73,10 @@ const tags = [
 ];
 
 const description = [
-  'API for the online exam platform: a modular monolith on Node.js and Express,',
-  'with MongoDB for durable state, Redis for live exam data, and BullMQ for',
-  'answer flushing, grading and result publishing.',
+  'Choose the current host. Paths already include the configured API prefix when executed.',
+  'Use your school URL segment for slug. For example, use test-school for /orgs/test-school.',
+  'For individual sign-in request an OTP, then submit challengeId and the six-digit code to /individual/auth/login.',
+  'Platform administrators use /platform/login. Paste data.accessToken into Authorize without the Bearer prefix. Switch tokens when changing workspaces.',
   '',
   '### Response shape',
   'Success: `{ "success": true, "data": ..., "meta": { ... } }` (`meta` on list endpoints).',
@@ -64,8 +89,7 @@ const description = [
   'session is an httpOnly cookie scoped to the auth path and is invalidated on use.',
   '',
   '### Authorization',
-  'Every operation lists the capability it needs. Roles map to capabilities in',
-  '`src/config/permissions.js`: admins manage users, subjects and content; teachers write',
+  'Admins manage users, subjects and content. Teachers write',
   'questions for their assigned subjects; moderators own exams and results; students',
   'attempt exams and read their own published results.',
   '',
@@ -73,10 +97,6 @@ const description = [
   'Three independent budgets protect exam day: `auth`, `content` (admin, question bank,',
   'exam builder, reporting) and `runtime` (attempt endpoints). Exceeding one answers',
   '`429` with `RATE_LIMITED`, and repeated login failures answer `429 ACCOUNT_LOCKED`.',
-  '',
-  '### Not implemented yet',
-  'Operations marked **Status** in their description have a final contract but return',
-  '`501 NOT_IMPLEMENTED`. They are documented so client work can start in parallel.',
 ].join('\n');
 
 /** Built on demand so the served document always reflects the running config. */
@@ -99,6 +119,9 @@ export function buildOpenApiDocument() {
     tags,
     security: defaultSecurity,
     components,
-    paths: { ...scopedPaths(paths), ...(config.media.enabled && publicMediaPaths) },
+    paths: {
+      ...documentLearnerPaths(scopedPaths(paths)),
+      ...(config.media.enabled && publicMediaPaths),
+    },
   };
 }

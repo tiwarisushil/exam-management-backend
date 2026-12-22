@@ -1,3 +1,9 @@
+import { addReports } from './reports.paths.js';
+import { addBundles } from './bundles.paths.js';
+import { completeContracts, describeScope } from './contracts.js';
+import { z } from 'zod';
+import { blueprintSchema } from '#modules/exams/exam.validation.js';
+import { printHeaderSchema } from '#modules/exams/print-header.js';
 import {
   accountPlanInput,
   individualPlanInput,
@@ -52,6 +58,26 @@ import {
 } from '#modules/exams/published-audience.service.js';
 
 const entries = [
+  ['delete', '/platform/organisations/{slug}', 'Move an organisation to the recycle bin'],
+  ['delete', '/platform/learning/accounts/{id}', 'Delete an individual learner account'],
+  [
+    'patch',
+    '/platform/learning/accounts/{id}/ai-quota',
+    'Assign or clear the AI allowance independently of the subscription',
+    accountPlanInput,
+  ],
+  [
+    'patch',
+    '/platform/learning/accounts/{id}/status',
+    'Enable a learner or disable access and revoke all sessions',
+    z.strictObject({ status: z.enum(['active', 'disabled']) }),
+  ],
+  [
+    'patch',
+    '/mock-exams/{id}/print-header',
+    'Save the header shown on printed mock papers',
+    printHeaderSchema,
+  ],
   ['post', '/users/bulk-students', 'Create multiple student accounts', bulkCreateStudentsSchema],
   ['get', '/admin/analytics/score-range', 'List results in a score range'],
   ['get', '/individual/analytics', 'Read individual learning analytics'],
@@ -64,6 +90,12 @@ const entries = [
     true,
   ],
   ...['exams', 'mock-exams'].flatMap((resource) => [
+    [
+      'post',
+      '/' + resource + '/{id}/paper/coverage-preview',
+      'Preview topic inventory or draw questions for a draft paper',
+      blueprintSchema,
+    ],
     [
       'post',
       `/${resource}/audience-students`,
@@ -290,7 +322,7 @@ export function scopedPaths(existing) {
           content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } },
         },
       }),
-      responses: { '2XX': { description: 'Successful response' } },
+      ...completeContracts(method, path, summary, publicAccess),
     };
   }
   merged['/mock-exams/{id}/results'].get.parameters = queryParams(mockResultsQuerySchema);
@@ -357,10 +389,25 @@ export function scopedPaths(existing) {
           },
         },
       },
+      422: commonErrors[422],
       429: { description: 'Rate limit exceeded' },
       503: { description: 'Email verification is unavailable' },
     };
   }
+  const register = merged['/individual/auth/register'].post;
+  const update = merged['/individual/academic-profile'].patch;
+  register.requestBody.description =
+    'Only `fullName` and `email` are required. Omit `academicProfile` or send `{}` if no class or board is selected.\n\n' +
+    'Call **GET /individual/curriculum** first. Replace the sample IDs with active selections.\n\n' +
+    '- `academicProfile.classId` comes from `data.classes[]._id`.\n' +
+    '- `academicProfile.boardId` comes from `data.boards[]._id`.\n\n' +
+    'Each field is optional and accepts null. Send IDs instead of display names or codes.';
+  update.requestBody.description =
+    'Send the fields directly without an academicProfile wrapper. Omit a field to keep it or send null to clear it. Replace sample IDs with active values from GET /individual/curriculum.';
+  register.responses[400] = {
+    description: 'Class or board is inactive or unknown. Reload GET /individual/curriculum.',
+    content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } },
+  };
   merged['/individual/auth/login'].post.responses = {
     200: structuredClone(existing['/auth/login'].post.responses[200]),
     401: { $ref: '#/components/responses/Unauthorized' },
@@ -388,13 +435,16 @@ export function scopedPaths(existing) {
       headers: redirectHeaders,
     },
   };
+  addReports(merged);
+  addBundles(merged);
   for (const [path, operations] of Object.entries(merged)) {
     if (path.startsWith('/attempts/{')) {
       const direct = structuredClone(operations);
       for (const operation of Object.values(direct)) {
         operation.summary = 'Direct exam: ' + operation.summary;
         operation.description =
-          'Requires the direct exam bearer token issued after candidate verification.';
+          'Use the direct exam bearer token issued after candidate verification. ' +
+          (operation.description ?? '');
       }
       merged[path.replace('/attempts/', '/direct-attempts/')] = direct;
     }
@@ -426,6 +476,7 @@ export function scopedPaths(existing) {
       ? relative
       : '/orgs/{slug}' + relative;
     for (const operation of Object.values(methods)) {
+      describeScope(path, operation);
       for (const [, name] of path.matchAll(/\{(\w+)\}/g)) {
         const params = (operation.parameters ??= []);
         if (!params.some((p) => p.in === 'path' && p.name === name))

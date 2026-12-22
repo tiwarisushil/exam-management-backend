@@ -31,9 +31,15 @@ export const schemas = {
     description: 'Every failed request uses this shape.',
     required: ['success', 'error'],
     properties: {
-      success: { type: 'boolean', enum: [false] },
+      success: {
+        type: 'boolean',
+        enum: [false],
+        description: 'False when the request failed.',
+        example: false,
+      },
       error: {
         type: 'object',
+        description: 'Use the code to determine the next action and details to highlight inputs.',
         required: ['code', 'message'],
         properties: {
           code: {
@@ -41,7 +47,11 @@ export const schemas = {
             description: 'Stable machine-readable code; safe to branch on.',
             example: 'VALIDATION_ERROR',
           },
-          message: { type: 'string', example: 'Request validation failed' },
+          message: {
+            type: 'string',
+            description: 'Short explanation of the failure.',
+            example: 'Request validation failed',
+          },
           details: {
             description: 'Field-level issues, or context for the failure.',
             oneOf: [
@@ -50,13 +60,30 @@ export const schemas = {
                 items: {
                   type: 'object',
                   properties: {
-                    field: { type: 'string', example: 'body.email' },
-                    message: { type: 'string', example: 'Invalid email address' },
-                    code: { type: 'string', example: 'invalid_format' },
+                    field: {
+                      type: 'string',
+                      description: 'Input location and field path, including array indexes.',
+                      example: 'body.email',
+                    },
+                    message: {
+                      type: 'string',
+                      description: 'Validation feedback for this input.',
+                      example: 'Invalid email address',
+                    },
+                    code: {
+                      type: 'string',
+                      description: 'Validation rule that failed.',
+                      example: 'invalid_format',
+                    },
                   },
                 },
               },
-              { type: 'object', additionalProperties: true },
+              {
+                type: 'object',
+                description: 'Operation-specific context, such as a delay before retrying.',
+                example: { retryAfterSeconds: 60 },
+                additionalProperties: true,
+              },
             ],
           },
         },
@@ -189,7 +216,12 @@ export const schemas = {
         description: 'Direct child count returned for top-level topics with question counts.',
       },
       id: objectId,
-      parentId: {oneOf: [objectId, {type:'object',properties:{id:objectId,name:{type:'string'}}}]},
+      parentId: {
+        oneOf: [
+          objectId,
+          { type: 'object', properties: { id: objectId, name: { type: 'string' } } },
+        ],
+      },
       subjectId: {
         oneOf: [objectId, { $ref: '#/components/schemas/SubjectRef' }],
       },
@@ -197,7 +229,8 @@ export const schemas = {
       questionCount: {
         type: 'integer',
         minimum: 0,
-        description: 'Tagged questions outside the recycle bin. Returned when requested or used for sorting on the topics list.',
+        description:
+          'Tagged questions outside the recycle bin. Returned when requested or used for sorting on the topics list.',
       },
       description: { type: 'string', nullable: true },
       isActive: { type: 'boolean' },
@@ -227,7 +260,16 @@ export const schemas = {
       id: objectId,
       type: {
         type: 'string',
-        enum: ['question', 'exam', 'mock_exam', 'organisation', 'subject', 'board', 'topic', 'class'],
+        enum: [
+          'question',
+          'exam',
+          'mock_exam',
+          'organisation',
+          'subject',
+          'board',
+          'topic',
+          'class',
+        ],
       },
       title: { type: 'string', example: 'MATH · Mathematics' },
       subtitle: { type: 'string', example: 'Subject' },

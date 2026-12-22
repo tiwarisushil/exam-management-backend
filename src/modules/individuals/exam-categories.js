@@ -66,6 +66,7 @@ async function save(req, res) {
     throw e;
   }
 }
+export { input as categoryInput };
 categoryAdmin.post('/', validate({ body: input }), save);
 categoryAdmin.patch(
   '/:id',

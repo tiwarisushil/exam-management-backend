@@ -20,7 +20,7 @@ import { defaults, attempts, report, recommend, groups, metrics } from './metric
 
 export const learningRouter = Router();
 learningRouter.use(authenticate);
-const schema = z.object({
+export const learningFilters = z.object({
   studentId: id.optional(),
   classId: id.optional(),
   batchId: id.optional(),
@@ -56,7 +56,7 @@ async function learning(req, res) {
     batches: 'batchId',
     questions: 'sourceQuestionId',
   }[req.path.split('/')[1]];
-  const input = schema
+  const input = learningFilters
     .extend({ sourceQuestionId: id.optional() })
     .safeParse({ ...req.query, ...req.body, ...(key && { [key]: req.params.id }) });
   if (req.path === '/me/learning' && !self) deny();

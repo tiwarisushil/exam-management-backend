@@ -3,7 +3,6 @@ import {
   commonErrors,
   listResponse,
   notFound,
-  notImplemented,
   ref,
   successResponse,
 } from '#docs/components/responses.js';
@@ -32,12 +31,6 @@ const LIFECYCLE = [
   '(paper frozen into a versioned snapshot) → back to draft via unpublish, which is only',
   'possible before the window opens.',
 ].join(' ');
-
-const STUB_NOTE = [
-  '',
-  '**Status:** route contract, RBAC and validation are final; the handler is not',
-  'implemented yet and answers `501 NOT_IMPLEMENTED`.',
-].join('\n');
 
 export const examPaths = {
   '/exams': {
@@ -370,7 +363,7 @@ export const examPaths = {
     get: {
       tags: [TAG],
       summary: 'List results for an exam',
-      description: `Requires \`result:read_all\` (moderator or admin).${STUB_NOTE}`,
+      description: 'Requires `result:read_all`. Use includeAttempts to display ungraded submissions alongside results.',
       parameters: [
         ...idParameters,
         ...queryParams(listResultsQuerySchema, {
@@ -386,7 +379,6 @@ export const examPaths = {
         200: listResponse('Paginated results.', ref('Result')),
         ...commonErrors,
         ...notFound,
-        ...notImplemented,
       },
     },
   },
@@ -395,7 +387,7 @@ export const examPaths = {
     post: {
       tags: [TAG],
       summary: 'Publish results to students',
-      description: `Requires \`result:publish\`. Flips results to published in batches on a queue.${STUB_NOTE}`,
+      description: 'Requires `result:publish`. The queue publishes results in batches. Refresh the results list to check progress.',
       parameters: idParameters,
       responses: {
         200: successResponse('Publishing enqueued.', {
@@ -408,7 +400,6 @@ export const examPaths = {
         }),
         ...commonErrors,
         ...notFound,
-        ...notImplemented,
       },
     },
   },
