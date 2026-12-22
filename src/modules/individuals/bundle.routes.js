@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { ATTEMPT_STATUS, EXAM_STATUS, ROLES } from '#config/constants.js';
 import { validate } from '#middlewares/validate.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
+import { freeIndividualBundles } from './bundle-policy.js';
 import { MockExam, managedMockFilter } from '#modules/mock-exams/mock-exam.model.js';
 import { mockAccess } from '#modules/mock-exams/mock-exam-access.js';
 import { Result } from '#modules/reports/result.model.js';
@@ -184,17 +185,20 @@ async function loadLearner(studentId) {
 }
 async function loadPapers(ids) {
   const papers = await MockExam.find({ ...published, _id: { $in: ids } })
-    .select('title thumbnailUrl durationMinutes status eligibility excludedStudentIds planIds bundleOnly')
+    .select(
+      'title thumbnailUrl durationMinutes status eligibility excludedStudentIds planIds bundleOnly',
+    )
     .lean();
   return new Map(papers.map((p) => [String(p._id), p]));
 }
 
 async function catalog(studentId, id, ownedOnly) {
   const learner = await loadLearner(studentId);
+  const free = freeIndividualBundles();
   const payments = await BundlePurchase.find({
     ...validPurchaseFilter,
     studentId,
-    status: ownedOnly ? 'paid' : { $in: ['pending', 'paid'] },
+    status: ownedOnly || free ? 'paid' : { $in: ['pending', 'paid'] },
     ...(id && { bundleId: id }),
   }).lean();
   const pending = new Map(
@@ -205,7 +209,10 @@ async function catalog(studentId, id, ownedOnly) {
   );
   const bundles = await MockTestBundle.find({
     ...(id && { _id: id }),
-    $or: [{ _id: { $in: [...owned.keys()] } }, ...(!ownedOnly ? [{ status: 'published' }] : [])],
+    $or: [
+      { _id: { $in: [...owned.keys()] } },
+      ...(free || !ownedOnly ? [{ status: 'published' }] : []),
+    ],
   })
     .sort({ createdAt: -1 })
     .lean();
@@ -267,7 +274,7 @@ async function catalog(studentId, id, ownedOnly) {
       name: order?.name ?? b.name,
       thumbnailUrl: b.thumbnailUrl,
       description: b.description,
-      amountMinor: order?.amountMinor ?? b.amountMinor,
+      amountMinor: free ? 0 : (order?.amountMinor ?? b.amountMinor),
       purchase: sale
         ? { simulated: sale.simulated, paidAt: sale.paidAt, paymentId: sale.paymentId }
         : null,
@@ -283,7 +290,7 @@ async function catalog(studentId, id, ownedOnly) {
           title: paper?.title ?? 'Unavailable test',
           thumbnailUrl: paper?.thumbnailUrl,
           durationMinutes: paper?.durationMinutes,
-          trial,
+          trial: !free && trial,
           access:
             access !== 'hidden' && last?.status === ATTEMPT_STATUS.IN_PROGRESS ? 'resume' : access,
           completed: !!done,
@@ -307,6 +314,7 @@ bundleLearner.get('/:id', validate({ params }), async (req, res) => {
 });
 bundleLearner.post('/:id/checkout', validate({ params }), async (req, res) => {
   const learner = await loadLearner(req.user.id);
+  if (freeIndividualBundles()) throw ApiError.conflict('Bundles are free. Open the test directly.');
   const bundle = await MockTestBundle.findById(req.params.id).lean();
   if (
     !bundle ||

@@ -48,7 +48,7 @@ export function mockAccess(mock, learner, classes, grants, bundleId) {
   if (learner.role !== ROLES.INDIVIDUAL) return 'hidden';
 
   const grant = grants?.get(String(mock._id));
-  if (grant?.owned) return 'available';
+  if (grant?.owned || grant?.freeBundles?.size) return 'available';
   if (!matchesProfile(mock.eligibility, learner)) return 'hidden';
   if (mock.planIds?.some((id) => String(id) === String(learner.individualPlanId)))
     return 'available';
@@ -63,7 +63,7 @@ export async function assertMockAccess(mock, learner, preferredBundleId) {
   const access = mockAccess(mock, learner, classes, grants, preferredBundleId);
   const grant = grants.get(String(mock._id));
   if (access === 'trial') return { trialBundleId: preferredBundleId ?? grant.trialBundleId };
-  if (access === 'available' && grant?.owned)
+  if (access === 'available' && (grant?.owned || grant?.freeBundles?.size))
     return { bundleId: preferredBundleId ?? grant.bundleId };
   if (access === 'bundle_required')
     throw ApiError.forbidden('Purchase a bundle to unlock this test', {

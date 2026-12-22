@@ -1,3 +1,4 @@
+import { freeIndividualBundles } from './bundle-policy.js';
 import { MockExam, managedMockFilter } from '#modules/mock-exams/mock-exam.model.js';
 import { ROLES, EXAM_STATUS } from '#config/constants.js';
 import { ExamAttempt } from '#modules/attempts/exam-attempt.model.js';
@@ -62,13 +63,15 @@ export async function bundleAccess(learner, mocks) {
       .select('bundleId testIds paidAt')
       .sort({ paidAt: 1, _id: 1 })
       .lean(),
-    ExamAttempt.find({
-      studentId: learner._id,
-      trialBundleId: { $exists: true },
-      mockExamId: { $in: ids },
-    })
-      .select('mockExamId status trialBundleId')
-      .lean(),
+    freeIndividualBundles()
+      ? []
+      : ExamAttempt.find({
+          studentId: learner._id,
+          trialBundleId: { $exists: true },
+          mockExamId: { $in: ids },
+        })
+          .select('mockExamId status trialBundleId')
+          .lean(),
   ]);
   const papers = await relatedPapers(bundles);
   const consumed = new Map(used.map((a) => [String(a.mockExamId), a]));
@@ -78,6 +81,10 @@ export async function bundleAccess(learner, mocks) {
     for (const { mockId, trial } of bundle.tests) {
       const entry = access.get(String(mockId));
       entry.bundleId ??= bundle._id;
+      if (freeIndividualBundles()) {
+        (entry.freeBundles ??= new Set()).add(String(bundle._id));
+        continue;
+      }
       const previous = consumed.get(String(mockId));
       if (
         previous?.status === 'in_progress' &&
@@ -99,6 +106,7 @@ export async function bundleAccess(learner, mocks) {
       if (!access.get(key)?.owned)
         access.set(key, {
           trials: access.get(key)?.trials,
+          freeBundles: access.get(key)?.freeBundles,
           owned: true,
           bundleId: sale.bundleId,
           paidAt: sale.paidAt,
@@ -112,7 +120,7 @@ export async function bundleAccess(learner, mocks) {
 
 // Explicit bundle requests never fall back to another purchase, trial or legacy plan.
 export function scopedAccess(grant, bundleId) {
-  if (grant?.purchases?.has(bundleId)) return 'available';
+  if (grant?.freeBundles?.has(bundleId) || grant?.purchases?.has(bundleId)) return 'available';
   if (grant?.trials?.has(bundleId)) return 'trial';
   return 'bundle_required';
 }
@@ -151,13 +159,17 @@ export async function individualAudience(mock) {
   const trials = bundles.filter(
     (b) =>
       b.status === 'published' &&
-      b.tests.some((t) => t.trial && String(t.mockId) === String(mock._id)),
+      b.tests.some(
+        (t) => (freeIndividualBundles() || t.trial) && String(t.mockId) === String(mock._id),
+      ),
   );
   if (trials.length) {
-    const used = await ExamAttempt.distinct('studentId', {
-      mockExamId: mock._id,
-      trialBundleId: { $exists: true },
-    });
+    const used = freeIndividualBundles()
+      ? []
+      : await ExamAttempt.distinct('studentId', {
+          mockExamId: mock._id,
+          trialBundleId: { $exists: true },
+        });
     const papers = await relatedPapers(trials);
     for (const trial of trials) {
       const tests = trial.tests.map((t) => papers.get(String(t.mockId)));

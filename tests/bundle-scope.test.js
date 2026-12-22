@@ -16,6 +16,12 @@ import { MockExam } from '#modules/mock-exams/mock-exam.model.js';
 import { assertMockAccess } from '#modules/mock-exams/mock-exam-access.js';
 
 test('shared mocks keep trials, purchases and progress in the selected bundle', async (t) => {
+  const previous = process.env.FREE_INDIVIDUAL_BUNDLES;
+  t.after(() => {
+    if (previous === undefined) delete process.env.FREE_INDIVIDUAL_BUNDLES;
+    else process.env.FREE_INDIVIDUAL_BUNDLES = previous;
+  });
+  process.env.FREE_INDIVIDUAL_BUNDLES = 'true';
   const learner = { _id: 'learner', role: ROLES.INDIVIDUAL };
   const mock = { _id: 'shared', status: EXAM_STATUS.PUBLISHED };
   const bundles = ['a', 'b'].map((_id) => ({
@@ -49,10 +55,23 @@ test('shared mocks keep trials, purchases and progress in the selected bundle', 
       req.user = { id: learner._id };
       next();
     })
-    .use(bundleLearner);
+    .use(bundleLearner)
+    .use((error, req, res, next) => {
+      if (!error.statusCode) return next(error);
+      res.status(error.statusCode).send(error.message);
+    });
   const tests = async () =>
     (await request(app).get('/').expect(200)).body.data.map((b) => b.tests[0]);
   const access = async () => (await tests()).map((t) => t.access);
+  assert.deepEqual(await access(), ['available', 'available']);
+  assert.deepEqual(await assertMockAccess(mock, learner, 'a'), { bundleId: 'a' });
+  assert.deepEqual(await assertMockAccess(mock, learner, 'b'), { bundleId: 'b' });
+  await assert.rejects(assertMockAccess(mock, learner, 'other'));
+  await request(app).post('/507f1f77bcf86cd799439011/checkout').expect(409, /Bundles are free/);
+  const free = (await request(app).get('/owned').expect(200)).body.data;
+  assert.equal(free.length, 2);
+  assert.ok(free.every((b) => b.amountMinor === 0 && !b.purchase));
+  process.env.FREE_INDIVIDUAL_BUNDLES = 'false';
   assert.deepEqual(await access(), ['bundle_required', 'trial']);
   assert.deepEqual(await assertMockAccess(mock, learner, 'b'), { trialBundleId: 'b' });
   await assert.rejects(assertMockAccess(mock, learner, 'a'), /Purchase a bundle/);

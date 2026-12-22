@@ -1,4 +1,5 @@
 import { EXAM_STATUS } from '#config/constants.js';
+import { freeIndividualBundles } from './bundle-policy.js';
 import { MockExam, managedMockFilter } from '#modules/mock-exams/mock-exam.model.js';
 import { ExamCategory, MockTestBundle } from './bundle.models.js';
 import { getPlatformCurriculum } from './individual-curriculum.js';
@@ -63,7 +64,7 @@ export async function publicCatalog() {
         name: b.name,
         description: b.description,
         categoryIds: (b.categoryIds ?? []).filter((id) => active.has(String(id))),
-        amountMinor: b.amountMinor,
+        amountMinor: freeIndividualBundles() ? 0 : b.amountMinor,
         thumbnailUrl: b.thumbnailUrl,
         tests: b.tests.map(({ mockId, trial }) => {
           const p = papers.get(String(mockId));
@@ -71,7 +72,7 @@ export async function publicCatalog() {
             id: mockId,
             title: p.title,
             thumbnailUrl: p.thumbnailUrl,
-            trial,
+            trial: !freeIndividualBundles() && trial,
             duration: p.durationMinutes,
             marks: p.totalMarks,
             subjectIds: p.subjectIds,

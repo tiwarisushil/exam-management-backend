@@ -234,6 +234,12 @@ describe('Individual learning and the Global bank', () => {
   });
 
   it('protects bundle trials and verifies one-time purchases across shared tests and archives', async (t) => {
+    const previous = process.env.FREE_INDIVIDUAL_BUNDLES;
+    t.after(() => {
+      if (previous === undefined) delete process.env.FREE_INDIVIDUAL_BUNDLES;
+      else process.env.FREE_INDIVIDUAL_BUNDLES = previous;
+    });
+    process.env.FREE_INDIVIDUAL_BUNDLES = 'true';
     const { token } = await signup('bundle@exam.test');
     const other = await signup('other@exam.test');
     const admin = learning + '/bundles',
@@ -302,6 +308,10 @@ describe('Individual learning and the Global bank', () => {
           .get(individual + '/catalog')
           .expect(status(200)),
       ).series;
+    const freeListings = await publicSeries();
+    assert.equal(freeListings.length, 2);
+    assert.ok(freeListings.every((b) => b.amountMinor === 0 && b.tests.every((t) => !t.trial)));
+    process.env.FREE_INDIVIDUAL_BUNDLES = 'false';
     const listings = await publicSeries();
     assert.equal(listings.length, 2);
     assert.deepEqual(
@@ -373,6 +383,11 @@ describe('Individual learning and the Global bank', () => {
       ['JEE'],
     );
     assert.deepEqual((await detail()).categories, []);
+    process.env.FREE_INDIVIDUAL_BUNDLES = 'true';
+    assert.equal((await detail()).amountMinor, 0);
+    assert.deepEqual((await detail()).tests.map((x) => x.access), ['available', 'available']);
+    await request(app).post(path + '/checkout').set(token).expect(status(409));
+    process.env.FREE_INDIVIDUAL_BUNDLES = 'false';
     assert.deepEqual(
       (await detail()).tests.map((x) => x.access),
       ['trial', 'bundle_required'],
